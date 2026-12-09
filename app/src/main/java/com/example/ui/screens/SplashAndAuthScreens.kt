@@ -76,8 +76,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material3.TextButton
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.auth.getInstalledSigningSha1
+import com.example.auth.handleLegacyGoogleSignInResult
+import com.example.auth.launchBrowserGoogleSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CpanelBrandLogo
@@ -286,9 +297,39 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showBrowserRecovery by remember { mutableStateOf(false) }
+    var activePreferredName by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { visible = true }
+
+    val legacySignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        handleLegacyGoogleSignInResult(
+            context = context,
+            data = activityResult.data,
+            preferredDisplayName = activePreferredName,
+            onAuthSuccess = {
+                isLoading = false
+                showBrowserRecovery = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isLoading = false
+                errorMessage = msg
+                showBrowserRecovery = true
+                onAuthAborted()
+            },
+            onAuthCancelled = { reason ->
+                isLoading = false
+                errorMessage = reason
+                showBrowserRecovery = true
+                onAuthAborted()
+            },
+            scope = scope
+        )
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = colors.textPrimary,
@@ -306,10 +347,13 @@ fun AuthScreen(
         val cleanName = fullNameInput.trim()
         if (requireName && cleanName.isEmpty()) {
             errorMessage = "Please enter your name before signing up with Gmail."
+            showBrowserRecovery = false
             return
         }
         val preferredName = if (requireName) cleanName else null
+        activePreferredName = preferredName
         errorMessage = null
+        showBrowserRecovery = false
         isLoading = true
         onAuthStarted(preferredName)
         onGoogleSignInClicked(
@@ -318,19 +362,55 @@ fun AuthScreen(
             preferredDisplayName = preferredName,
             onAuthSuccess = {
                 isLoading = false
+                showBrowserRecovery = false
                 onAuthSuccess()
             },
             onAuthError = { msg ->
                 isLoading = false
                 errorMessage = msg
+                showBrowserRecovery = true
                 onAuthAborted()
             },
             scope = scope,
             onAuthCancelled = { reason ->
                 isLoading = false
                 errorMessage = reason
+                showBrowserRecovery = true
                 onAuthAborted()
+            },
+            onFallbackIntentNeeded = { intent ->
+                legacySignInLauncher.launch(intent)
             }
+        )
+    }
+
+    fun launchWebOAuthBackup() {
+        val cleanName = fullNameInput.trim()
+        val requireName = flowMode == AuthFlowMode.SIGN_UP
+        if (requireName && cleanName.isEmpty()) {
+            errorMessage = "Please enter your name before signing up with Gmail."
+            return
+        }
+        val preferredName = if (requireName) cleanName else null
+        activePreferredName = preferredName
+        errorMessage = null
+        isLoading = true
+        onAuthStarted(preferredName)
+        launchBrowserGoogleSignIn(
+            context = context,
+            preferredDisplayName = preferredName,
+            onAuthSuccess = {
+                isLoading = false
+                showBrowserRecovery = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isLoading = false
+                errorMessage = msg
+                showBrowserRecovery = true
+                onAuthAborted()
+            },
+            scope = scope
         )
     }
 
@@ -540,7 +620,17 @@ fun AuthScreen(
 
                             if (errorMessage != null) {
                                 Spacer(Modifier.height(12.dp))
-                                AuthErrorBanner(errorMessage.orEmpty())
+                                AuthErrorBanner(
+                                    message = errorMessage.orEmpty(),
+                                    showBrowserRecovery = showBrowserRecovery && !isLoading,
+                                    onTryBrowserAuth = ::launchWebOAuthBackup,
+                                    onCopySha1 = {
+                                        getInstalledSigningSha1(context)?.let { sha1 ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Cpanel APK SHA-1", sha1))
+                                        }
+                                    }
+                                )
                             }
 
                             Spacer(Modifier.height(16.dp))
@@ -586,7 +676,17 @@ fun AuthScreen(
 
                             if (errorMessage != null) {
                                 Spacer(Modifier.height(12.dp))
-                                AuthErrorBanner(errorMessage.orEmpty())
+                                AuthErrorBanner(
+                                    message = errorMessage.orEmpty(),
+                                    showBrowserRecovery = showBrowserRecovery && !isLoading,
+                                    onTryBrowserAuth = ::launchWebOAuthBackup,
+                                    onCopySha1 = {
+                                        getInstalledSigningSha1(context)?.let { sha1 ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Cpanel APK SHA-1", sha1))
+                                        }
+                                    }
+                                )
                             }
 
                             Spacer(Modifier.height(16.dp))
@@ -715,29 +815,81 @@ private fun AuthGradientButton(
 }
 
 @Composable
-private fun AuthErrorBanner(message: String) {
+private fun AuthErrorBanner(
+    message: String,
+    showBrowserRecovery: Boolean = false,
+    onTryBrowserAuth: () -> Unit = {},
+    onCopySha1: () -> Unit = {}
+) {
     val colors = LocalCpanelColors.current
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(colors.dangerRed.copy(alpha = 0.14f))
             .border(1.dp, colors.dangerRed.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Icon(
-            imageVector = Icons.Filled.ErrorOutline,
-            contentDescription = null,
-            tint = colors.dangerRed,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.dangerRed
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = colors.dangerRed,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.dangerRed
+            )
+        }
+        if (showBrowserRecovery) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onTryBrowserAuth,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("browser_gmail_fallback_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.OpenInBrowser,
+                        contentDescription = null,
+                        tint = colors.accentStart,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Verify via Browser",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accentStart
+                    )
+                }
+                if (message.contains("SHA-1", ignoreCase = true)) {
+                    TextButton(
+                        onClick = onCopySha1,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Copy SHA-1",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

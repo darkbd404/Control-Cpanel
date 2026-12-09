@@ -261,7 +261,7 @@ fun CpanelRootApp() {
                             userDisplayName = effectiveDisplayName,
                             userEmail = user.email,
                             onSignOut = {
-                                performUnifiedSignOut(credentialManager, rootScope) {
+                                performUnifiedSignOut(context, credentialManager, rootScope) {
                                     pendingDisplayName = null
                                     holdAuthTransition = false
                                     currentUser = null
