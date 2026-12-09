@@ -1,0 +1,95 @@
+<resources>
+    <string name="app_name">Cpanel</string>
+    <string name="brand_title">Cpanel</string>
+    <string name="brand_tagline">Secure • Domain - Hosting - Server</string>
+    <string name="brand_subtitle">One App. All Websites. One Control Panel.</string>
+    <string name="main_domain_url">https://salam864.shop/</string>
+    <string name="app_version_label">v1.0.0</string>
+    <string name="app_version_number">1.0.0</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_more">More</string>
+    <string name="nav_panel">Panel</string>
+    <string name="nav_domain">Domain</string>
+    <string name="nav_hosting">Hosting</string>
+    <string name="nav_admin">Admin</string>
+
+    <!-- Auth -->
+    <string name="auth_welcome_title">Sign in to Cpanel</string>
+    <string name="auth_welcome_desc">Sync your domains, hosting panels, custom WebView apps, and categories securely across devices.</string>
+    <string name="auth_google_button">Sign in with Google</string>
+    <string name="auth_sign_out">Sign Out</string>
+    <string name="auth_config_missing">Google Sign-In configuration missing.</string>
+
+    <!-- Dashboard -->
+    <string name="welcome_banner_title">Welcome Back!</string>
+    <string name="welcome_banner_subtitle">Manage your domains, hosting &amp; apps in one place</string>
+    <string name="stat_total_apps">Total Apps</string>
+    <string name="stat_categories">Categories</string>
+    <string name="stat_uptime">Uptime</string>
+    <string name="stat_fast_access">Fast Access</string>
+    <string name="section_quick_access">Quick Access</string>
+    <string name="section_recent_apps">Recently Added</string>
+    <string name="status_system_online">System Online</string>
+    <string name="status_system_offline">Offline Mode</string>
+
+    <!-- Common actions -->
+    <string name="action_back">Back</string>
+    <string name="action_search">Search</string>
+    <string name="action_add_app">Add App</string>
+    <string name="action_edit_app">Edit App</string>
+    <string name="action_update_app">Update App</string>
+    <string name="action_delete_app">Delete App</string>
+    <string name="action_open_app">Open App</string>
+    <string name="action_copy_url">Copy URL</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_view_all">View All</string>
+    <string name="action_change_category">Change Category</string>
+
+    <!-- Screens -->
+    <string name="screen_apps">Apps</string>
+    <string name="screen_add_app">Add App</string>
+    <string name="screen_edit_app">Edit App</string>
+    <string name="screen_app_details">App Details</string>
+    <string name="screen_domains">Domain Manager</string>
+    <string name="screen_hosting">Hosting Manager</string>
+    <string name="screen_admin">Admin Panel</string>
+    <string name="screen_categories">Categories</string>
+    <string name="screen_search">Search</string>
+    <string name="screen_settings">Settings</string>
+    <string name="screen_about">About Cpanel</string>
+    <string name="screen_more">Control Hub</string>
+
+    <!-- Form Labels -->
+    <string name="label_app_name">App Name *</string>
+    <string name="label_icon_url">Icon URL (optional)</string>
+    <string name="label_upload_icon">Upload Icon</string>
+    <string name="label_upload_icon_hint">Tap to pick from gallery or enter icon URL</string>
+    <string name="label_category">Category *</string>
+    <string name="label_custom_category">Custom Category</string>
+    <string name="label_website_url">Website URL *</string>
+    <string name="label_description">Description</string>
+    <string name="label_pin_quick_access">Pin to Quick Access</string>
+
+    <!-- WebView -->
+    <string name="webview_secure">Secure HTTPS</string>
+    <string name="webview_insecure">Unencrypted HTTP</string>
+    <string name="webview_error_title">Unable to Load Page</string>
+    <string name="webview_blocked_title">Embedded Browsing Restricted</string>
+    <string name="webview_blocked_desc">This website restricts in-app WebView browsing for security (such as Google OAuth or anti-embedding headers). Try toggling Desktop Mode or reloading inside Cpanel.</string>
+    <string name="webview_go_home">Go to Home</string>
+    <string name="webview_toggle_desktop">Try Desktop Mode</string>
+    <string name="webview_fullscreen_enter">Enter full screen</string>
+    <string name="webview_fullscreen_exit">Exit full screen</string>
+
+    <!-- About -->
+    <string name="about_description">A modern, premium control panel for managing all your domains, hosting accounts, servers, websites, and custom apps inside one unified in-app browser.</string>
+    <string name="about_footer_made">Built for salam864.shop</string>
+</resources>

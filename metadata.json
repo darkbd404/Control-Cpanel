@@ -1,0 +1,6 @@
+{
+  "name": "Cpanel",
+  "description": "All-in-one app, domain, hosting, and in-app WebView control panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

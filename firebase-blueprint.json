@@ -1,0 +1,283 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Per-user workspace metadata and isolated account details for Cpanel.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching document path userId."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name from Google profile (max 100 chars)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional owner email (strictly owner-only access, max 200 chars)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional profile avatar URL (max 1000 chars)."
+        },
+        "seeded": {
+          "type": "boolean",
+          "description": "Whether initial starter categories and apps were created once."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "seeded", "createdAt", "updatedAt"]
+    },
+    "AppCategory": {
+      "title": "AppCategory",
+      "description": "Custom or default category used to organize websites and WebView apps.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the category (1-40 chars)."
+        },
+        "slug": {
+          "type": "string",
+          "description": "Lowercase normalized slug (1-50 chars)."
+        },
+        "colorHex": {
+          "type": "string",
+          "description": "Hex badge color like #10B981 (7-9 chars)."
+        },
+        "iconKey": {
+          "type": "string",
+          "description": "Vector icon key mapped in Kotlin UI (1-40 chars)."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display ordering index (0-10000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "name", "slug", "colorHex", "iconKey", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "ManagedApp": {
+      "title": "ManagedApp",
+      "description": "A website, domain, hosting panel, or custom WebView app entry managed in Cpanel.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "App display title (1-60 chars)."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Validated http/https target URL opened inside in-app WebView (1-2048 chars)."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Referenced AppCategory document ID (1-128 chars)."
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "Denormalized category display name (1-40 chars)."
+        },
+        "iconUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional remote HTTPS/HTTP icon image URL (max 2048 chars)."
+        },
+        "localIconPath": {
+          "type": "string",
+          "description": "Optional device-local uploaded icon filename saved via Photo Picker (max 300 chars)."
+        },
+        "iconKey": {
+          "type": "string",
+          "description": "Built-in vector brand/category emblem key (1-40 chars)."
+        },
+        "accentHex": {
+          "type": "string",
+          "description": "Tile accent hex color like #FF5E0E (7-9 chars)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional app description (max 500 chars)."
+        },
+        "pinnedQuickAccess": {
+          "type": "boolean",
+          "description": "Whether this app appears in the Dashboard Quick Access strip."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display order controlled from Admin Panel (0-10000)."
+        },
+        "openCount": {
+          "type": "integer",
+          "description": "Count of times launched inside the in-app WebView (0-10000000)."
+        },
+        "lastOpenedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional last opened timestamp written with FieldValue.serverTimestamp()."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "url",
+        "categoryId",
+        "categoryName",
+        "iconKey",
+        "accentHex",
+        "pinnedQuickAccess",
+        "sortOrder",
+        "openCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Synced user theme, layout, browser, and security preferences for Cpanel.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "darkModeEnabled": {
+          "type": "boolean",
+          "description": "Whether dark mode is enabled."
+        },
+        "accentPreset": {
+          "type": "string",
+          "enum": ["ORANGE", "PURPLE", "BLUE", "EMERALD"],
+          "description": "Primary gradient/accent theme preset."
+        },
+        "layoutMode": {
+          "type": "string",
+          "enum": ["LIST", "GRID"],
+          "description": "Apps list or grid view mode."
+        },
+        "defaultHomeUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Default homepage URL for the in-app WebView (default https://salam864.shop/)."
+        },
+        "javascriptEnabled": {
+          "type": "boolean",
+          "description": "Whether JavaScript is allowed inside the in-app WebView."
+        },
+        "domStorageEnabled": {
+          "type": "boolean",
+          "description": "Whether DOM storage is allowed inside the in-app WebView."
+        },
+        "desktopModeEnabled": {
+          "type": "boolean",
+          "description": "Whether desktop user agent is enabled in WebView."
+        },
+        "blockPopupsEnabled": {
+          "type": "boolean",
+          "description": "Whether external popups are blocked or kept in-app."
+        },
+        "httpsOnlyEnabled": {
+          "type": "boolean",
+          "description": "Whether HTTP URLs are upgraded/blocked to enforce HTTPS."
+        },
+        "safeBrowsingEnabled": {
+          "type": "boolean",
+          "description": "Whether WebView safe browsing warnings are enforced."
+        },
+        "autoReloadEnabled": {
+          "type": "boolean",
+          "description": "Whether WebView prompts/auto-reloads on reconnect."
+        },
+        "fullScreenBrowserDefault": {
+          "type": "boolean",
+          "description": "Whether WebView opens in immersive full-screen toolbar-hidden mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "darkModeEnabled",
+        "accentPreset",
+        "layoutMode",
+        "defaultHomeUrl",
+        "javascriptEnabled",
+        "domStorageEnabled",
+        "desktopModeEnabled",
+        "blockPopupsEnabled",
+        "httpsOnlyEnabled",
+        "safeBrowsingEnabled",
+        "autoReloadEnabled",
+        "fullScreenBrowserDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document storing PII and seed status."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/AppCategory" },
+      "description": "Owner-only subcollection of custom and starter app categories."
+    },
+    "/users/{userId}/apps/{appId}": {
+      "schema": { "$ref": "#/entities/ManagedApp" },
+      "description": "Owner-only subcollection of websites, domains, hosting panels, and custom apps."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only subcollection storing Cpanel theme and WebView settings."
+    }
+  }
+}

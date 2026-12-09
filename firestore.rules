@@ -1,0 +1,265 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidHex(hex) {
+      return hex is string && hex.size() >= 7 && hex.size() <= 9 && hex.matches('^#[0-9A-Fa-f]{6,8}$');
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 2048 && url.matches('^https?://.+');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.userId.size() <= 128 &&
+             data.seeded is bool &&
+             isOptionalString(data, 'displayName', 100) &&
+             isOptionalString(data, 'email', 200) &&
+             isOptionalString(data, 'photoUrl', 1000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAppCategory(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 50 &&
+             isValidHex(data.colorHex) &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidManagedApp(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             isValidHttpUrl(data.url) &&
+             isValidId(data.categoryId) &&
+             data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 40 &&
+             (!('iconUrl' in data) || data.iconUrl == null || data.iconUrl == '' || isValidHttpUrl(data.iconUrl)) &&
+             isOptionalString(data, 'localIconPath', 300) &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40 &&
+             isValidHex(data.accentHex) &&
+             isOptionalString(data, 'description', 500) &&
+             data.pinnedQuickAccess is bool &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             data.openCount is int && data.openCount >= 0 && data.openCount <= 10000000 &&
+             (!('lastOpenedAt' in data) || data.lastOpenedAt == null || isValidTimestamp(data.lastOpenedAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.userId.size() <= 128 &&
+             data.darkModeEnabled is bool &&
+             data.accentPreset is string && data.accentPreset.size() <= 20 &&
+             data.accentPreset in ['ORANGE', 'PURPLE', 'BLUE', 'EMERALD'] &&
+             data.layoutMode is string && data.layoutMode.size() <= 10 &&
+             data.layoutMode in ['LIST', 'GRID'] &&
+             isValidHttpUrl(data.defaultHomeUrl) &&
+             data.javascriptEnabled is bool &&
+             data.domStorageEnabled is bool &&
+             data.desktopModeEnabled is bool &&
+             data.blockPopupsEnabled is bool &&
+             data.httpsOnlyEnabled is bool &&
+             data.safeBrowsingEnabled is bool &&
+             data.autoReloadEnabled is bool &&
+             data.fullScreenBrowserDefault is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- Collection: /users/{userId} (PII strictly owner-only) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'seeded', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'seeded', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       isOwner(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'seeded', 'updatedAt'])
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: /users/{userId}/categories/{categoryId} ---
+      match /categories/{categoryId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(categoryId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(categoryId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'slug', 'colorHex', 'iconKey', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'slug', 'colorHex', 'iconKey', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                         isValidAppCategory(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(categoryId) &&
+                         isValidAppCategory(incoming(), userId) &&
+                         isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'colorHex', 'iconKey', 'sortOrder', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt'])
+                         );
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(categoryId) && isOwner(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/apps/{appId} ---
+      match /apps/{appId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(appId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(appId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'url', 'categoryId', 'categoryName',
+                           'iconKey', 'accentHex', 'pinnedQuickAccess', 'sortOrder',
+                           'openCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'url', 'categoryId', 'categoryName',
+                           'iconUrl', 'localIconPath', 'iconKey', 'accentHex', 'description',
+                           'pinnedQuickAccess', 'sortOrder', 'openCount', 'lastOpenedAt',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidManagedApp(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(appId) &&
+                         isValidManagedApp(incoming(), userId) &&
+                         isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Edit app details
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'url', 'categoryId', 'categoryName',
+                             'iconUrl', 'localIconPath', 'iconKey', 'accentHex',
+                             'description', 'pinnedQuickAccess', 'sortOrder', 'updatedAt'
+                           ]) ||
+                           // Action: Change category / sync renamed category
+                           incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'categoryName', 'updatedAt']) ||
+                           // Action: Reorder or toggle Quick Access shortcut
+                           incoming().diff(existing()).affectedKeys().hasOnly(['pinnedQuickAccess', 'sortOrder', 'updatedAt']) ||
+                           // Action: Track WebView launch
+                           incoming().diff(existing()).affectedKeys().hasOnly(['openCount', 'lastOpenedAt', 'updatedAt'])
+                         );
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(appId) && isOwner(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/settings/{settingId} ---
+      match /settings/{settingId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(settingId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'darkModeEnabled', 'accentPreset', 'layoutMode',
+                           'defaultHomeUrl', 'javascriptEnabled', 'domStorageEnabled',
+                           'desktopModeEnabled', 'blockPopupsEnabled', 'httpsOnlyEnabled',
+                           'safeBrowsingEnabled', 'autoReloadEnabled', 'fullScreenBrowserDefault',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'darkModeEnabled', 'accentPreset', 'layoutMode',
+                           'defaultHomeUrl', 'javascriptEnabled', 'domStorageEnabled',
+                           'desktopModeEnabled', 'blockPopupsEnabled', 'httpsOnlyEnabled',
+                           'safeBrowsingEnabled', 'autoReloadEnabled', 'fullScreenBrowserDefault',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUserSettings(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(settingId) &&
+                         isValidUserSettings(incoming(), userId) &&
+                         isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'darkModeEnabled', 'accentPreset', 'layoutMode',
+                           'defaultHomeUrl', 'javascriptEnabled', 'domStorageEnabled',
+                           'desktopModeEnabled', 'blockPopupsEnabled', 'httpsOnlyEnabled',
+                           'safeBrowsingEnabled', 'autoReloadEnabled', 'fullScreenBrowserDefault',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      }
+    }
+  }
+}
