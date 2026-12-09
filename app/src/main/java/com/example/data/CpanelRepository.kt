@@ -1,289 +1,128 @@
 package com.example.data
 
 import android.content.Context
-import com.example.R
+import com.example.data.local.CpanelDao
+import com.example.data.local.CpanelDatabase
 import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
 import com.example.data.model.StarterCatalog
-import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
+import com.example.util.UrlValidationResult
 import com.example.util.UrlValidator
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
-class CpanelRepository(private val db: FirebaseFirestore) {
+class CpanelRepository(private val dao: CpanelDao) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        CpanelDatabase.getInstance(context.applicationContext).cpanelDao()
     )
 
-    private val auth = Firebase.auth
+    private val seedMutex = Mutex()
 
-    private fun requireUserId(): String {
-        val uid = auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
-        }
-        return uid
-    }
+    fun observeCategories(): Flow<List<AppCategory>> = dao.observeCategories()
 
-    private fun userDoc(uid: String) = db.collection("users").document(uid)
-    private fun categoriesCol(uid: String) = userDoc(uid).collection("categories")
-    private fun appsCol(uid: String) = userDoc(uid).collection("apps")
-    private fun settingsDoc(uid: String) = userDoc(uid).collection("settings").document(UserSettings.DOC_ID)
+    fun observeApps(): Flow<List<ManagedApp>> = dao.observeApps()
 
-    private fun <T> Flow<T>.logAndRethrow(uid: String, op: OperationType, path: String): Flow<T> =
-        catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val toLog = firestoreError ?: (error as? Exception)
-            if (toLog != null && auth.currentUser?.uid == uid) {
-                handleFirestoreError(toLog, op, path)
-            }
-            throw error
-        }
-
-    fun observeCategories(expectedUid: String): Flow<List<AppCategory>> = flow {
-        val uid = requireUserId()
-        require(uid == expectedUid) { "Authenticated user changed." }
-        val path = "users/$uid/categories"
-        emitAll(
-            categoriesCol(uid)
-                .orderBy("sortOrder", Query.Direction.ASCENDING)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(AppCategory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .logAndRethrow(uid, OperationType.LIST, path)
-        )
-    }
-
-    fun observeApps(expectedUid: String): Flow<List<ManagedApp>> = flow {
-        val uid = requireUserId()
-        require(uid == expectedUid) { "Authenticated user changed." }
-        val path = "users/$uid/apps"
-        emitAll(
-            appsCol(uid)
-                .orderBy("sortOrder", Query.Direction.ASCENDING)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(ManagedApp::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .logAndRethrow(uid, OperationType.LIST, path)
-        )
-    }
-
-    fun observeSettings(expectedUid: String): Flow<UserSettings> = flow {
-        val uid = requireUserId()
-        require(uid == expectedUid) { "Authenticated user changed." }
-        val path = "users/$uid/settings/${UserSettings.DOC_ID}"
-        emitAll(
-            settingsDoc(uid)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(UserSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                            ?: UserSettings(userId = uid)
-                    } else {
-                        UserSettings(userId = uid)
-                    }
-                }
-                .logAndRethrow(uid, OperationType.GET, path)
-        )
-    }
+    fun observeSettings(): Flow<UserSettings> =
+        dao.observeSettings().map { it ?: UserSettings(workspaceSeeded = true) }
 
     /**
-     * Ensures user profile, default settings, and initial starter categories/apps exist once per user.
+     * Ensures default settings and initial starter categories/apps are seeded once on first launch.
      */
-    suspend fun ensureWorkspaceInitialized(
-        displayName: String?,
-        email: String?,
-        photoUrl: String?
-    ): Result<Unit> {
-        var currentPath = "users"
-        return try {
-            val uid = requireUserId()
-            val profileRef = userDoc(uid)
-            currentPath = profileRef.path
-            val profileSnap = profileRef.get().await()
+    suspend fun ensureWorkspaceInitialized(): Result<Unit> = runCatchingSuspend {
+        seedMutex.withLock {
+            val existingSettings = dao.getSettingsOnce()
+            if (existingSettings?.workspaceSeeded == true) return@withLock
 
-            val settingsRef = settingsDoc(uid)
-            val settingsSnap = settingsRef.get().await()
-
-            val batch = db.batch()
-            var needsCommit = false
-
-            val safeName = displayName?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
-            val safeEmail = email?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
-            val safePhoto = photoUrl?.trim()?.take(1000)?.takeIf { it.isNotEmpty() }
-
-            val alreadySeeded = if (!profileSnap.exists()) {
-                val profilePayload = buildMap<String, Any> {
-                    put("userId", uid)
-                    if (safeName != null) put("displayName", safeName)
-                    if (safeEmail != null) put("email", safeEmail)
-                    if (safePhoto != null) put("photoUrl", safePhoto)
-                    put("seeded", true)
-                    put("createdAt", FieldValue.serverTimestamp())
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }
-                batch.set(profileRef, profilePayload)
-                needsCommit = true
-                false
-            } else {
-                val profile = profileSnap.toObject(UserProfile::class.java)
-                val wasSeeded = profile?.seeded == true
-                if (!wasSeeded) {
-                    batch.update(
-                        profileRef,
-                        mapOf(
-                            "seeded" to true,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    needsCommit = true
-                }
-                wasSeeded
+            val now = System.currentTimeMillis()
+            val seedCategories = StarterCatalog.categories.map { cat ->
+                AppCategory(
+                    id = cat.docId,
+                    name = cat.name,
+                    slug = cat.slug,
+                    colorHex = cat.colorHex,
+                    iconKey = cat.iconKey,
+                    sortOrder = cat.sortOrder,
+                    createdAt = now + cat.sortOrder,
+                    updatedAt = now
+                )
             }
-
-            if (!settingsSnap.exists()) {
-                currentPath = settingsRef.path
-                batch.set(settingsRef, defaultSettingsCreateMap(uid))
-                needsCommit = true
+            val seedApps = StarterCatalog.apps.map { app ->
+                ManagedApp(
+                    id = app.docId,
+                    name = app.name,
+                    url = app.url,
+                    categoryId = app.categoryId,
+                    categoryName = app.categoryName,
+                    iconKey = app.iconKey,
+                    accentHex = app.accentHex,
+                    description = app.description,
+                    pinnedQuickAccess = app.pinnedQuickAccess,
+                    sortOrder = app.sortOrder,
+                    openCount = 0L,
+                    createdAt = now + app.sortOrder,
+                    updatedAt = now
+                )
             }
-
-            if (!alreadySeeded) {
-                StarterCatalog.categories.forEach { cat ->
-                    val ref = categoriesCol(uid).document(cat.docId)
-                    batch.set(
-                        ref,
-                        mapOf(
-                            "userId" to uid,
-                            "name" to cat.name,
-                            "slug" to cat.slug,
-                            "colorHex" to cat.colorHex,
-                            "iconKey" to cat.iconKey,
-                            "sortOrder" to cat.sortOrder,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                StarterCatalog.apps.forEach { app ->
-                    val ref = appsCol(uid).document(app.docId)
-                    batch.set(
-                        ref,
-                        mapOf(
-                            "userId" to uid,
-                            "name" to app.name,
-                            "url" to app.url,
-                            "categoryId" to app.categoryId,
-                            "categoryName" to app.categoryName,
-                            "iconKey" to app.iconKey,
-                            "accentHex" to app.accentHex,
-                            "description" to app.description,
-                            "pinnedQuickAccess" to app.pinnedQuickAccess,
-                            "sortOrder" to app.sortOrder,
-                            "openCount" to 0L,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                needsCommit = true
-            }
-
-            if (needsCommit) {
-                batch.commit().await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, currentPath)
-            Result.failure(e)
+            val seededSettings = (existingSettings ?: UserSettings()).copy(
+                id = UserSettings.DOC_ID,
+                workspaceSeeded = true,
+                updatedAt = now
+            )
+            dao.seedInitialWorkspace(seedCategories, seedApps, seededSettings)
         }
     }
 
-    suspend fun restoreStarterApps(existingAppIds: Set<String>, existingCategoryIds: Set<String>): Result<Int> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            path = "users/$uid/apps"
-            val batch = db.batch()
-            var addedCount = 0
-
-            StarterCatalog.categories.forEach { cat ->
-                if (cat.docId !in existingCategoryIds) {
-                    batch.set(
-                        categoriesCol(uid).document(cat.docId),
-                        mapOf(
-                            "userId" to uid,
-                            "name" to cat.name,
-                            "slug" to cat.slug,
-                            "colorHex" to cat.colorHex,
-                            "iconKey" to cat.iconKey,
-                            "sortOrder" to cat.sortOrder,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
+    suspend fun restoreStarterApps(
+        existingAppIds: Set<String>,
+        existingCategoryIds: Set<String>
+    ): Result<Int> = runCatchingSuspend {
+        val now = System.currentTimeMillis()
+        val missingCategories = StarterCatalog.categories
+            .filter { it.docId !in existingCategoryIds }
+            .map { cat ->
+                AppCategory(
+                    id = cat.docId,
+                    name = cat.name,
+                    slug = cat.slug,
+                    colorHex = cat.colorHex,
+                    iconKey = cat.iconKey,
+                    sortOrder = cat.sortOrder,
+                    createdAt = now + cat.sortOrder,
+                    updatedAt = now
+                )
             }
-
-            StarterCatalog.apps.forEach { app ->
-                if (app.docId !in existingAppIds) {
-                    batch.set(
-                        appsCol(uid).document(app.docId),
-                        mapOf(
-                            "userId" to uid,
-                            "name" to app.name,
-                            "url" to app.url,
-                            "categoryId" to app.categoryId,
-                            "categoryName" to app.categoryName,
-                            "iconKey" to app.iconKey,
-                            "accentHex" to app.accentHex,
-                            "description" to app.description,
-                            "pinnedQuickAccess" to app.pinnedQuickAccess,
-                            "sortOrder" to app.sortOrder,
-                            "openCount" to 0L,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    addedCount++
-                }
+        val missingApps = StarterCatalog.apps
+            .filter { it.docId !in existingAppIds }
+            .map { app ->
+                ManagedApp(
+                    id = app.docId,
+                    name = app.name,
+                    url = app.url,
+                    categoryId = app.categoryId,
+                    categoryName = app.categoryName,
+                    iconKey = app.iconKey,
+                    accentHex = app.accentHex,
+                    description = app.description,
+                    pinnedQuickAccess = app.pinnedQuickAccess,
+                    sortOrder = app.sortOrder,
+                    openCount = 0L,
+                    createdAt = now + app.sortOrder,
+                    updatedAt = now
+                )
             }
-
-            if (addedCount > 0) {
-                batch.commit().await()
-            }
-            Result.success(addedCount)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
+        if (missingCategories.isNotEmpty()) dao.insertCategoriesIgnore(missingCategories)
+        if (missingApps.isNotEmpty()) dao.insertAppsIgnore(missingApps)
+        missingApps.size
     }
 
     suspend fun createCategory(
@@ -291,48 +130,22 @@ class CpanelRepository(private val db: FirebaseFirestore) {
         colorHex: String,
         iconKey: String,
         sortOrder: Long
-    ): Result<AppCategory> {
-        var docPath = "users/unauthenticated/categories"
-        return try {
-            val uid = requireUserId()
-            val cleanName = name.trim().take(40)
-            require(cleanName.isNotEmpty()) { "Category name cannot be empty." }
-            val cleanHex = sanitizeHex(colorHex, "#10B981")
-            val cleanIcon = iconKey.trim().take(40).ifEmpty { "folder" }
-            val safeOrder = sortOrder.coerceIn(0L, 10000L)
-            val slug = UrlValidator.toSlug(cleanName)
-
-            val docRef = categoriesCol(uid).document()
-            docPath = docRef.path
-
-            val payload = mapOf(
-                "userId" to uid,
-                "name" to cleanName,
-                "slug" to slug,
-                "colorHex" to cleanHex,
-                "iconKey" to cleanIcon,
-                "sortOrder" to safeOrder,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.set(payload).await()
-            Result.success(
-                AppCategory(
-                    id = docRef.id,
-                    userId = uid,
-                    name = cleanName,
-                    slug = slug,
-                    colorHex = cleanHex,
-                    iconKey = cleanIcon,
-                    sortOrder = safeOrder
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+    ): Result<AppCategory> = runCatchingSuspend {
+        val cleanName = name.trim().take(40)
+        require(cleanName.isNotEmpty()) { "Category name cannot be empty." }
+        val now = System.currentTimeMillis()
+        val category = AppCategory(
+            id = "cat_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            name = cleanName,
+            slug = UrlValidator.toSlug(cleanName),
+            colorHex = sanitizeHex(colorHex, "#10B981"),
+            iconKey = iconKey.trim().take(40).ifEmpty { "folder" },
+            sortOrder = sortOrder.coerceIn(0L, 10000L),
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.insertCategory(category)
+        category
     }
 
     suspend fun updateCategory(
@@ -340,92 +153,32 @@ class CpanelRepository(private val db: FirebaseFirestore) {
         name: String,
         colorHex: String,
         iconKey: String,
-        sortOrder: Long,
-        appsInCategory: List<ManagedApp>
-    ): Result<Unit> {
-        var docPath = "users/unauthenticated/categories/$categoryId"
-        return try {
-            val uid = requireUserId()
-            require(categoryId.isNotBlank()) { "Category ID required." }
-            val cleanName = name.trim().take(40)
-            require(cleanName.isNotEmpty()) { "Category name cannot be empty." }
-            val cleanHex = sanitizeHex(colorHex, "#10B981")
-            val cleanIcon = iconKey.trim().take(40).ifEmpty { "folder" }
-            val safeOrder = sortOrder.coerceIn(0L, 10000L)
-            val slug = UrlValidator.toSlug(cleanName)
-
-            val catRef = categoriesCol(uid).document(categoryId)
-            docPath = catRef.path
-
-            val batch = db.batch()
-            batch.update(
-                catRef,
-                mapOf(
-                    "name" to cleanName,
-                    "slug" to slug,
-                    "colorHex" to cleanHex,
-                    "iconKey" to cleanIcon,
-                    "sortOrder" to safeOrder,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            appsInCategory.forEach { app ->
-                if (app.id.isNotBlank()) {
-                    batch.update(
-                        appsCol(uid).document(app.id),
-                        mapOf(
-                            "categoryId" to categoryId,
-                            "categoryName" to cleanName,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+        sortOrder: Long
+    ): Result<Unit> = runCatchingSuspend {
+        require(categoryId.isNotBlank()) { "Category ID required." }
+        val cleanName = name.trim().take(40)
+        require(cleanName.isNotEmpty()) { "Category name cannot be empty." }
+        dao.updateCategoryAndApps(
+            categoryId = categoryId,
+            name = cleanName,
+            slug = UrlValidator.toSlug(cleanName),
+            colorHex = sanitizeHex(colorHex, "#10B981"),
+            iconKey = iconKey.trim().take(40).ifEmpty { "folder" },
+            sortOrder = sortOrder.coerceIn(0L, 10000L),
+            updatedAt = System.currentTimeMillis()
+        )
     }
 
     suspend fun deleteCategory(
         categoryId: String,
-        fallbackCategory: AppCategory?,
-        appsInCategory: List<ManagedApp>
-    ): Result<Unit> {
-        var docPath = "users/unauthenticated/categories/$categoryId"
-        return try {
-            val uid = requireUserId()
-            val catRef = categoriesCol(uid).document(categoryId)
-            docPath = catRef.path
-
-            val batch = db.batch()
-            if (fallbackCategory != null) {
-                appsInCategory.forEach { app ->
-                    if (app.id.isNotBlank()) {
-                        batch.update(
-                            appsCol(uid).document(app.id),
-                            mapOf(
-                                "categoryId" to fallbackCategory.id,
-                                "categoryName" to fallbackCategory.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                }
-            }
-            batch.delete(catRef)
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
+        fallbackCategory: AppCategory?
+    ): Result<Unit> = runCatchingSuspend {
+        dao.deleteCategoryAndReassign(
+            categoryId = categoryId,
+            fallbackCategoryId = fallbackCategory?.id,
+            fallbackCategoryName = fallbackCategory?.name,
+            updatedAt = System.currentTimeMillis()
+        )
     }
 
     suspend fun addApp(
@@ -440,44 +193,34 @@ class CpanelRepository(private val db: FirebaseFirestore) {
         description: String?,
         pinnedQuickAccess: Boolean,
         sortOrder: Long
-    ): Result<String> {
-        var docPath = "users/unauthenticated/apps"
-        return try {
-            val uid = requireUserId()
-            val cleanName = name.trim().take(60)
-            require(cleanName.isNotEmpty()) { "App name is required." }
-            require(url.startsWith("http://") || url.startsWith("https://")) { "URL must start with http:// or https://." }
-            val docRef = appsCol(uid).document()
-            docPath = docRef.path
-
-            val payload = buildMap<String, Any> {
-                put("userId", uid)
-                put("name", cleanName)
-                put("url", url.trim().take(2048))
-                put("categoryId", categoryId.trim())
-                put("categoryName", categoryName.trim().take(40))
-                val cleanIconUrl = iconUrl?.trim()?.take(2048)
-                if (!cleanIconUrl.isNullOrEmpty()) put("iconUrl", cleanIconUrl)
-                val cleanLocalPath = localIconPath?.trim()?.take(300)
-                if (!cleanLocalPath.isNullOrEmpty()) put("localIconPath", cleanLocalPath)
-                put("iconKey", iconKey.trim().take(40).ifEmpty { "globe" })
-                put("accentHex", sanitizeHex(accentHex, "#FF5E0E"))
-                val cleanDesc = description?.trim()?.take(500)
-                if (!cleanDesc.isNullOrEmpty()) put("description", cleanDesc)
-                put("pinnedQuickAccess", pinnedQuickAccess)
-                put("sortOrder", sortOrder.coerceIn(0L, 10000L))
-                put("openCount", 0L)
-                put("createdAt", FieldValue.serverTimestamp())
-                put("updatedAt", FieldValue.serverTimestamp())
-            }
-            docRef.set(payload).await()
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
+    ): Result<String> = runCatchingSuspend {
+        val cleanName = name.trim().take(60)
+        require(cleanName.isNotEmpty()) { "App name is required." }
+        require(url.startsWith("http://") || url.startsWith("https://")) {
+            "URL must start with http:// or https://."
         }
+        val now = System.currentTimeMillis()
+        val id = "app_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val entity = ManagedApp(
+            id = id,
+            name = cleanName,
+            url = url.trim().take(2048),
+            categoryId = categoryId.trim(),
+            categoryName = categoryName.trim().take(40),
+            iconUrl = iconUrl?.trim()?.take(2048)?.ifEmpty { null },
+            localIconPath = localIconPath?.trim()?.take(300)?.ifEmpty { null },
+            iconKey = iconKey.trim().take(40).ifEmpty { "globe" },
+            accentHex = sanitizeHex(accentHex, "#FF5E0E"),
+            description = description?.trim()?.take(500)?.ifEmpty { null },
+            pinnedQuickAccess = pinnedQuickAccess,
+            sortOrder = sortOrder.coerceIn(0L, 10000L),
+            openCount = 0L,
+            lastOpenedAt = null,
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.insertApp(entity)
+        id
     }
 
     suspend fun updateApp(
@@ -493,192 +236,246 @@ class CpanelRepository(private val db: FirebaseFirestore) {
         description: String?,
         pinnedQuickAccess: Boolean,
         sortOrder: Long
-    ): Result<Unit> {
-        var docPath = "users/unauthenticated/apps/$appId"
-        return try {
-            val uid = requireUserId()
-            require(appId.isNotBlank()) { "App ID is required." }
-            val cleanName = name.trim().take(60)
-            require(cleanName.isNotEmpty()) { "App name is required." }
-            val docRef = appsCol(uid).document(appId)
-            docPath = docRef.path
+    ): Result<Unit> = runCatchingSuspend {
+        require(appId.isNotBlank()) { "App ID is required." }
+        val cleanName = name.trim().take(60)
+        require(cleanName.isNotEmpty()) { "App name is required." }
+        dao.updateAppFields(
+            appId = appId,
+            name = cleanName,
+            url = url.trim().take(2048),
+            categoryId = categoryId.trim(),
+            categoryName = categoryName.trim().take(40),
+            iconUrl = iconUrl?.trim()?.take(2048)?.ifEmpty { null },
+            localIconPath = localIconPath?.trim()?.take(300)?.ifEmpty { null },
+            iconKey = iconKey.trim().take(40).ifEmpty { "globe" },
+            accentHex = sanitizeHex(accentHex, "#FF5E0E"),
+            description = description?.trim()?.take(500)?.ifEmpty { null },
+            pinnedQuickAccess = pinnedQuickAccess,
+            sortOrder = sortOrder.coerceIn(0L, 10000L),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
 
-            val updates = mapOf(
-                "name" to cleanName,
-                "url" to url.trim().take(2048),
-                "categoryId" to categoryId.trim(),
-                "categoryName" to categoryName.trim().take(40),
-                "iconUrl" to (iconUrl?.trim()?.take(2048) ?: ""),
-                "localIconPath" to (localIconPath?.trim()?.take(300) ?: ""),
-                "iconKey" to iconKey.trim().take(40).ifEmpty { "globe" },
-                "accentHex" to sanitizeHex(accentHex, "#FF5E0E"),
-                "description" to (description?.trim()?.take(500) ?: ""),
-                "pinnedQuickAccess" to pinnedQuickAccess,
-                "sortOrder" to sortOrder.coerceIn(0L, 10000L),
-                "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun changeAppCategory(
+        appId: String,
+        categoryId: String,
+        categoryName: String
+    ): Result<Unit> = runCatchingSuspend {
+        dao.updateAppCategory(
+            appId = appId,
+            newCategoryId = categoryId.trim(),
+            newCategoryName = categoryName.trim().take(40),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun toggleQuickAccess(appId: String, pinned: Boolean): Result<Unit> = runCatchingSuspend {
+        dao.updateQuickAccess(appId, pinned, System.currentTimeMillis())
+    }
+
+    suspend fun reorderApps(orderedAppIds: List<String>): Result<Unit> = runCatchingSuspend {
+        dao.reorderAppsTransaction(orderedAppIds, System.currentTimeMillis())
+    }
+
+    suspend fun recordAppOpen(appId: String): Result<Unit> = runCatchingSuspend {
+        dao.incrementAppOpenCount(appId, System.currentTimeMillis())
+    }
+
+    suspend fun deleteApp(appId: String): Result<Unit> = runCatchingSuspend {
+        dao.deleteAppById(appId)
+    }
+
+    suspend fun updateSettings(transform: (UserSettings) -> UserSettings): Result<Unit> =
+        runCatchingSuspend {
+            val current = dao.getSettingsOnce() ?: UserSettings(workspaceSeeded = true)
+            val updated = transform(current).copy(
+                id = UserSettings.DOC_ID,
+                workspaceSeeded = true,
+                updatedAt = System.currentTimeMillis()
             )
-            docRef.update(updates).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+            dao.upsertSettings(updated)
         }
-    }
 
-    suspend fun changeAppCategory(appId: String, categoryId: String, categoryName: String): Result<Unit> {
-        var docPath = "users/unauthenticated/apps/$appId"
-        return try {
-            val uid = requireUserId()
-            val docRef = appsCol(uid).document(appId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "categoryId" to categoryId.trim(),
-                    "categoryName" to categoryName.trim().take(40),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
+    suspend fun exportBackupJson(): Result<String> = runCatchingSuspend {
+        val categories = dao.getCategoriesOnce()
+        val apps = dao.getAppsOnce()
+        val settings = dao.getSettingsOnce() ?: UserSettings(workspaceSeeded = true)
 
-    suspend fun toggleQuickAccess(appId: String, pinned: Boolean): Result<Unit> {
-        var docPath = "users/unauthenticated/apps/$appId"
-        return try {
-            val uid = requireUserId()
-            val docRef = appsCol(uid).document(appId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "pinnedQuickAccess" to pinned,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun reorderApps(orderedAppIds: List<String>): Result<Unit> {
-        var path = "users/unauthenticated/apps"
-        return try {
-            val uid = requireUserId()
-            path = "users/$uid/apps"
-            val batch = db.batch()
-            orderedAppIds.forEachIndexed { index, appId ->
-                if (appId.isNotBlank()) {
-                    batch.update(
-                        appsCol(uid).document(appId),
-                        mapOf(
-                            "sortOrder" to index.toLong().coerceIn(0L, 10000L),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+        val root = JSONObject().apply {
+            put("app", "Cpanel")
+            put("schemaVersion", 1)
+            put("exportedAt", System.currentTimeMillis())
+            put("categories", JSONArray().apply {
+                categories.forEach { cat ->
+                    put(JSONObject().apply {
+                        put("id", cat.id)
+                        put("name", cat.name)
+                        put("slug", cat.slug)
+                        put("colorHex", cat.colorHex)
+                        put("iconKey", cat.iconKey)
+                        put("sortOrder", cat.sortOrder)
+                        put("createdAt", cat.createdAt)
+                    })
                 }
-            }
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun recordAppOpen(appId: String): Result<Unit> {
-        var docPath = "users/unauthenticated/apps/$appId"
-        return try {
-            val uid = requireUserId()
-            val docRef = appsCol(uid).document(appId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "openCount" to FieldValue.increment(1L),
-                    "lastOpenedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteApp(appId: String): Result<Unit> {
-        var docPath = "users/unauthenticated/apps/$appId"
-        return try {
-            val uid = requireUserId()
-            val docRef = appsCol(uid).document(appId)
-            docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateSettings(partialUpdates: Map<String, Any>): Result<Unit> {
-        var docPath = "users/unauthenticated/settings/${UserSettings.DOC_ID}"
-        return try {
-            val uid = requireUserId()
-            val docRef = settingsDoc(uid)
-            docPath = docRef.path
-            val snap = docRef.get().await()
-            if (!snap.exists()) {
-                val base = defaultSettingsCreateMap(uid).toMutableMap()
-                base.putAll(partialUpdates)
-                base["updatedAt"] = FieldValue.serverTimestamp()
-                docRef.set(base).await()
-            } else {
-                val merged = partialUpdates.toMutableMap().apply {
-                    put("updatedAt", FieldValue.serverTimestamp())
+            })
+            put("apps", JSONArray().apply {
+                apps.forEach { app ->
+                    put(JSONObject().apply {
+                        put("id", app.id)
+                        put("name", app.name)
+                        put("url", app.url)
+                        put("categoryId", app.categoryId)
+                        put("categoryName", app.categoryName)
+                        put("iconUrl", app.iconUrl ?: "")
+                        put("iconKey", app.iconKey)
+                        put("accentHex", app.accentHex)
+                        put("description", app.description ?: "")
+                        put("pinnedQuickAccess", app.pinnedQuickAccess)
+                        put("sortOrder", app.sortOrder)
+                        put("openCount", app.openCount)
+                        put("createdAt", app.createdAt)
+                    })
                 }
-                docRef.update(merged).await()
+            })
+            put("settings", JSONObject().apply {
+                put("darkModeEnabled", settings.darkModeEnabled)
+                put("accentPreset", settings.accentPreset)
+                put("layoutMode", settings.layoutMode)
+                put("defaultHomeUrl", settings.defaultHomeUrl)
+                put("javascriptEnabled", settings.javascriptEnabled)
+                put("domStorageEnabled", settings.domStorageEnabled)
+                put("desktopModeEnabled", settings.desktopModeEnabled)
+                put("blockPopupsEnabled", settings.blockPopupsEnabled)
+                put("httpsOnlyEnabled", settings.httpsOnlyEnabled)
+                put("safeBrowsingEnabled", settings.safeBrowsingEnabled)
+                put("autoReloadEnabled", settings.autoReloadEnabled)
+                put("fullScreenBrowserDefault", settings.fullScreenBrowserDefault)
+            })
+        }
+        root.toString(2)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<Pair<Int, Int>> = runCatchingSuspend {
+        val root = JSONObject(rawJson)
+        val now = System.currentTimeMillis()
+        val categoriesArr = root.optJSONArray("categories") ?: JSONArray()
+        val appsArr = root.optJSONArray("apps") ?: JSONArray()
+
+        val parsedCategories = mutableListOf<AppCategory>()
+        for (i in 0 until categoriesArr.length()) {
+            val obj = categoriesArr.optJSONObject(i) ?: continue
+            val name = obj.optString("name").trim().take(40)
+            if (name.isEmpty()) continue
+            val id = obj.optString("id").trim().ifEmpty {
+                "cat_${UUID.randomUUID().toString().replace("-", "").take(12)}"
             }
-            Result.success(Unit)
+            parsedCategories += AppCategory(
+                id = id,
+                name = name,
+                slug = obj.optString("slug").trim().ifEmpty { UrlValidator.toSlug(name) },
+                colorHex = sanitizeHex(obj.optString("colorHex"), "#10B981"),
+                iconKey = obj.optString("iconKey").trim().take(40).ifEmpty { "folder" },
+                sortOrder = obj.optLong("sortOrder", i.toLong()).coerceIn(0L, 10000L),
+                createdAt = obj.optLong("createdAt", now),
+                updatedAt = now
+            )
+        }
+
+        if (parsedCategories.isEmpty()) {
+            parsedCategories += StarterCatalog.categories.first().let {
+                AppCategory(
+                    id = it.docId,
+                    name = it.name,
+                    slug = it.slug,
+                    colorHex = it.colorHex,
+                    iconKey = it.iconKey,
+                    sortOrder = 0L,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+        }
+        val categoryMap = parsedCategories.associateBy { it.id }
+        val fallbackCat = parsedCategories.first()
+
+        val parsedApps = mutableListOf<ManagedApp>()
+        for (i in 0 until appsArr.length()) {
+            val obj = appsArr.optJSONObject(i) ?: continue
+            val name = obj.optString("name").trim().take(60)
+            if (name.isEmpty()) continue
+            val validatedUrl = UrlValidator.validateAndNormalize(obj.optString("url"))
+            if (validatedUrl !is UrlValidationResult.Valid) continue
+            val rawIconUrl = obj.optString("iconUrl").trim()
+            val iconUrl = (UrlValidator.validateAndNormalize(rawIconUrl, allowEmpty = true) as? UrlValidationResult.Valid)
+                ?.normalizedUrl?.ifEmpty { null }
+            val catId = obj.optString("categoryId").trim()
+            val resolvedCat = categoryMap[catId] ?: fallbackCat
+            val id = obj.optString("id").trim().ifEmpty {
+                "app_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            }
+            parsedApps += ManagedApp(
+                id = id,
+                name = name,
+                url = validatedUrl.normalizedUrl,
+                categoryId = resolvedCat.id,
+                categoryName = resolvedCat.name,
+                iconUrl = iconUrl,
+                localIconPath = null,
+                iconKey = obj.optString("iconKey").trim().take(40).ifEmpty { "globe" },
+                accentHex = sanitizeHex(obj.optString("accentHex"), "#FF5E0E"),
+                description = obj.optString("description").trim().take(500).ifEmpty { null },
+                pinnedQuickAccess = obj.optBoolean("pinnedQuickAccess", false),
+                sortOrder = obj.optLong("sortOrder", i.toLong()).coerceIn(0L, 10000L),
+                openCount = obj.optLong("openCount", 0L).coerceAtLeast(0L),
+                lastOpenedAt = null,
+                createdAt = obj.optLong("createdAt", now),
+                updatedAt = now
+            )
+        }
+
+        val currentSettings = dao.getSettingsOnce() ?: UserSettings(workspaceSeeded = true)
+        val sObj = root.optJSONObject("settings")
+        val restoredHomeUrl = sObj?.optString("defaultHomeUrl")
+            ?.let { UrlValidator.validateAndNormalize(it) as? UrlValidationResult.Valid }
+            ?.normalizedUrl
+            ?: currentSettings.defaultHomeUrl
+
+        val restoredSettings = if (sObj != null) {
+            currentSettings.copy(
+                id = UserSettings.DOC_ID,
+                darkModeEnabled = sObj.optBoolean("darkModeEnabled", currentSettings.darkModeEnabled),
+                accentPreset = AccentPreset.fromRaw(sObj.optString("accentPreset")).name,
+                layoutMode = LayoutMode.fromRaw(sObj.optString("layoutMode")).name,
+                defaultHomeUrl = restoredHomeUrl,
+                javascriptEnabled = sObj.optBoolean("javascriptEnabled", currentSettings.javascriptEnabled),
+                domStorageEnabled = sObj.optBoolean("domStorageEnabled", currentSettings.domStorageEnabled),
+                desktopModeEnabled = sObj.optBoolean("desktopModeEnabled", currentSettings.desktopModeEnabled),
+                blockPopupsEnabled = sObj.optBoolean("blockPopupsEnabled", currentSettings.blockPopupsEnabled),
+                httpsOnlyEnabled = sObj.optBoolean("httpsOnlyEnabled", currentSettings.httpsOnlyEnabled),
+                safeBrowsingEnabled = sObj.optBoolean("safeBrowsingEnabled", currentSettings.safeBrowsingEnabled),
+                autoReloadEnabled = sObj.optBoolean("autoReloadEnabled", currentSettings.autoReloadEnabled),
+                fullScreenBrowserDefault = sObj.optBoolean("fullScreenBrowserDefault", currentSettings.fullScreenBrowserDefault),
+                workspaceSeeded = true,
+                updatedAt = now
+            )
+        } else {
+            currentSettings.copy(workspaceSeeded = true, updatedAt = now)
+        }
+
+        dao.restoreBackupTransaction(parsedCategories, parsedApps, restoredSettings)
+        parsedApps.size to parsedCategories.size
+    }
+
+    private suspend inline fun <T> runCatchingSuspend(block: () -> T): Result<T> {
+        return try {
+            Result.success(block())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
-
-    private fun defaultSettingsCreateMap(uid: String): Map<String, Any> = mapOf(
-        "userId" to uid,
-        "darkModeEnabled" to true,
-        "accentPreset" to AccentPreset.ORANGE.name,
-        "layoutMode" to LayoutMode.LIST.name,
-        "defaultHomeUrl" to UserSettings.DEFAULT_MAIN_DOMAIN,
-        "javascriptEnabled" to true,
-        "domStorageEnabled" to true,
-        "desktopModeEnabled" to false,
-        "blockPopupsEnabled" to true,
-        "httpsOnlyEnabled" to false,
-        "safeBrowsingEnabled" to true,
-        "autoReloadEnabled" to true,
-        "fullScreenBrowserDefault" to false,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
 
     private fun sanitizeHex(raw: String, fallback: String): String {
         val trimmed = raw.trim()

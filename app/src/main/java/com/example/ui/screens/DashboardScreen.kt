@@ -114,9 +114,6 @@ fun DashboardScreen(
     settings: UserSettings,
     isOnline: Boolean,
     isRefreshing: Boolean,
-    userDisplayName: String?,
-    userEmail: String?,
-    userPhotoUrl: String?,
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
     onOpenAppDetails: (String) -> Unit,
@@ -128,7 +125,6 @@ fun DashboardScreen(
     onNavigateAddApp: () -> Unit,
     onNavigateSearch: () -> Unit,
     onNavigateSettings: () -> Unit,
-    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
@@ -146,7 +142,7 @@ fun DashboardScreen(
     }
 
     val recentApps = remember(apps) {
-        apps.sortedByDescending { it.createdAt?.seconds ?: 0L }.take(5)
+        apps.sortedByDescending { it.createdAt }.take(5)
     }
 
     val totalLaunches = remember(apps) { apps.sumOf { it.openCount } }
@@ -251,22 +247,13 @@ fun DashboardScreen(
                         .size(44.dp)
                         .testTag("dashboard_profile_button")
                 ) {
-                    if (!userPhotoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = userPhotoUrl,
-                            contentDescription = "Account profile",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = "Admin workspace",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
-                    } else {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = "Account profile",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -382,9 +369,8 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            val greeting = userDisplayName?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
                             Text(
-                                text = if (greeting != null) "Welcome Back, $greeting!" else stringResource(R.string.welcome_banner_title),
+                                text = stringResource(R.string.welcome_banner_title),
                                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
                                 color = Color.White,
                                 maxLines = 1,
@@ -704,23 +690,21 @@ fun DashboardScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Cpanel Account",
+                            text = "Cpanel Admin",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
-                        if (!userEmail.isNullOrBlank()) {
-                            Text(
-                                text = userEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
+                        Text(
+                            text = "salam864.shop",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
                     }
                 }
             },
             text = {
                 Text(
-                    text = "Signed in with Google. Your ${apps.size} app(s), ${categories.size} category(ies), and settings sync automatically.",
+                    text = "Private on-device workspace active. ${apps.size} app(s) and ${categories.size} category(ies) are saved locally in SQLite. Use Settings to export or restore a JSON backup anytime.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -728,23 +712,19 @@ fun DashboardScreen(
                 TextButton(
                     onClick = {
                         showProfileDialog = false
-                        onSignOut()
+                        onNavigateAdmin()
                     },
-                    modifier = Modifier.testTag("profile_sign_out_button")
+                    modifier = Modifier.testTag("profile_open_admin_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        tint = colors.dangerRed,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.auth_sign_out), color = colors.dangerRed)
+                    Text("Admin Panel", color = colors.accentStart, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showProfileDialog = false }) {
-                    Text(stringResource(R.string.action_cancel), color = colors.textSecondary)
+                TextButton(onClick = {
+                    showProfileDialog = false
+                    onNavigateSettings()
+                }) {
+                    Text("Settings", color = colors.textSecondary)
                 }
             }
         )

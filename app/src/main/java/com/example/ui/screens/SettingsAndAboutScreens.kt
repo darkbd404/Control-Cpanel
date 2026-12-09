@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,7 +96,6 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
-    userEmail: String?,
     onBack: (() -> Unit)? = null,
     onDarkModeChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
@@ -106,15 +110,27 @@ fun SettingsScreen(
     onAutoReloadChange: (Boolean) -> Unit,
     onFullScreenDefaultChange: (Boolean) -> Unit,
     onClearCache: () -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenMainDomain: () -> Unit,
-    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
     var showHomeUrlDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
-    var showSignOutDialog by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri)
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportBackup(uri)
+    }
 
     Column(modifier = modifier.fillMaxSize().testTag("settings_screen")) {
         CpanelTopBar(
@@ -321,33 +337,42 @@ fun SettingsScreen(
                                 isMono = true,
                                 onClick = onOpenMainDomain
                             )
-                            if (!userEmail.isNullOrBlank()) {
-                                HorizontalDivider(color = colors.subtleBorder)
-                                SettingsInfoRow("Account", userEmail)
-                            }
+                            HorizontalDivider(color = colors.subtleBorder)
+                            SettingsInfoRow("Storage", "Private • On-Device SQLite")
                         }
                     }
                 }
             }
 
-            // Bottom Action Buttons
+            // Backup & Restore Actions
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsSectionTitle("Backup & Data")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassOutlineButton(
+                            text = "Export JSON",
+                            icon = Icons.Filled.Upload,
+                            onClick = { exportLauncher.launch("cpanel-backup.json") },
+                            modifier = Modifier.weight(1f),
+                            testTag = "settings_export_backup_button"
+                        )
+                        GlassOutlineButton(
+                            text = "Import JSON",
+                            icon = Icons.Filled.Download,
+                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                            testTag = "settings_import_backup_button"
+                        )
+                    }
                     GlassOutlineButton(
                         text = stringResource(R.string.screen_about),
                         icon = Icons.Filled.Info,
                         onClick = onOpenAbout,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "settings_about_button"
-                    )
-                    GlassOutlineButton(
-                        text = stringResource(R.string.auth_sign_out),
-                        icon = Icons.AutoMirrored.Filled.Logout,
-                        contentColor = colors.dangerRed,
-                        borderColor = colors.dangerRed.copy(alpha = 0.45f),
-                        onClick = { showSignOutDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        testTag = "settings_sign_out_button"
                     )
                 }
             }
@@ -408,28 +433,6 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearCacheDialog = false }) {
-                    Text("Cancel", color = colors.textSecondary)
-                }
-            }
-        )
-    }
-
-    if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            containerColor = colors.cardSurface,
-            title = { Text("Sign out of Cpanel?", color = colors.textPrimary) },
-            text = { Text("Your apps and categories remain safely saved in your Google cloud workspace.", color = colors.textSecondary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showSignOutDialog = false
-                    onSignOut()
-                }) {
-                    Text("Sign Out", color = colors.dangerRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
                     Text("Cancel", color = colors.textSecondary)
                 }
             }

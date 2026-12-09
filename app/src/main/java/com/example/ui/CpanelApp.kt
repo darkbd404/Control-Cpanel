@@ -51,13 +51,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -83,8 +79,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.performSignOut
 import com.example.data.CpanelRepository
 import com.example.data.model.AccentPreset
 import com.example.data.model.ManagedApp
@@ -96,7 +90,6 @@ import com.example.ui.screens.AddEditAppScreen
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AppDetailsScreen
 import com.example.ui.screens.AppsScreen
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DomainManagerScreen
@@ -110,10 +103,6 @@ import com.example.ui.theme.BannerIndigo
 import com.example.ui.theme.BannerPurple
 import com.example.ui.theme.CpanelTheme
 import com.example.ui.theme.LocalCpanelColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 
 object CpanelRoutes {
     const val DASHBOARD = "dashboard"
@@ -148,7 +137,7 @@ object CpanelRoutes {
     fun appDetails(appId: String): String = "app_details/${Uri.encode(appId)}"
 }
 
-private enum class RootStage { SPLASH, AUTH, MAIN }
+private enum class RootStage { SPLASH, MAIN }
 
 private data class BottomTab(
     val route: String,
@@ -168,38 +157,21 @@ private val primaryTabs = listOf(
 @Composable
 fun CpanelRootApp() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
+    val appContext = context.applicationContext
     var splashDone by remember { mutableStateOf(false) }
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    val vm: CpanelViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                CpanelViewModel(
+                    repository = CpanelRepository(appContext),
+                    appContext = appContext
+                )
+            }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
+    )
 
-    // Attempt silent Google auto sign-in during splash
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                onUnauthenticated = { },
-                scope = scope
-            )
-        }
-    }
-
-    val stage = when {
-        !splashDone -> RootStage.SPLASH
-        currentUser == null -> RootStage.AUTH
-        else -> RootStage.MAIN
-    }
+    val stage = if (splashDone) RootStage.MAIN else RootStage.SPLASH
 
     AnimatedContent(
         targetState = stage,
@@ -212,53 +184,16 @@ fun CpanelRootApp() {
                     SplashScreen(onFinished = { splashDone = true })
                 }
             }
-            RootStage.AUTH -> {
-                CpanelTheme(darkTheme = true, accentPreset = AccentPreset.ORANGE) {
-                    AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-                }
-            }
             RootStage.MAIN -> {
-                val user = currentUser
-                if (user != null) {
-                    val uid = user.uid
-                    key(uid) {
-                        val appContext = context.applicationContext
-                        val vm: CpanelViewModel = viewModel(
-                            key = uid,
-                            factory = viewModelFactory {
-                                initializer {
-                                    CpanelViewModel(
-                                        userId = uid,
-                                        userDisplayName = user.displayName,
-                                        userEmail = user.email,
-                                        userPhotoUrl = user.photoUrl?.toString(),
-                                        repository = CpanelRepository(appContext),
-                                        appContext = appContext
-                                    )
-                                }
-                            }
-                        )
-                        AuthenticatedCpanelShell(
-                            viewModel = vm,
-                            onSignOut = {
-                                performSignOut(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSignOutComplete = { currentUser = null }
-                                )
-                            }
-                        )
-                    }
-                }
+                CpanelMainShell(viewModel = vm)
             }
         }
     }
 }
 
 @Composable
-private fun AuthenticatedCpanelShell(
-    viewModel: CpanelViewModel,
-    onSignOut: () -> Unit
+private fun CpanelMainShell(
+    viewModel: CpanelViewModel
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -450,9 +385,6 @@ private fun AuthenticatedCpanelShell(
                                     settings = settings,
                                     isOnline = isOnline,
                                     isRefreshing = isRefreshing,
-                                    userDisplayName = viewModel.userDisplayName,
-                                    userEmail = viewModel.userEmail,
-                                    userPhotoUrl = viewModel.userPhotoUrl,
                                     onRefresh = viewModel::refreshWorkspace,
                                     onOpenUrl = ::openInWebView,
                                     onOpenAppDetails = { appId -> navController.navigate(CpanelRoutes.appDetails(appId)) },
@@ -463,8 +395,7 @@ private fun AuthenticatedCpanelShell(
                                     onNavigateCategories = { navController.navigate(CpanelRoutes.CATEGORIES) },
                                     onNavigateAddApp = { navController.navigate(CpanelRoutes.addApp()) },
                                     onNavigateSearch = { navController.navigate(CpanelRoutes.SEARCH) },
-                                    onNavigateSettings = { navigateTab(CpanelRoutes.SETTINGS) },
-                                    onSignOut = onSignOut
+                                    onNavigateSettings = { navigateTab(CpanelRoutes.SETTINGS) }
                                 )
                             }
 
@@ -713,7 +644,6 @@ private fun AuthenticatedCpanelShell(
                             composable(CpanelRoutes.SETTINGS) {
                                 SettingsScreen(
                                     settings = settings,
-                                    userEmail = viewModel.userEmail,
                                     onDarkModeChange = viewModel::setDarkMode,
                                     onAccentPresetChange = viewModel::setAccentPreset,
                                     onLayoutModeChange = viewModel::setLayoutMode,
@@ -727,9 +657,10 @@ private fun AuthenticatedCpanelShell(
                                     onAutoReloadChange = viewModel::setAutoReloadEnabled,
                                     onFullScreenDefaultChange = viewModel::setFullScreenBrowserDefault,
                                     onClearCache = { viewModel.clearBrowserCache(context) },
+                                    onExportBackup = viewModel::exportBackupToUri,
+                                    onImportBackup = viewModel::importBackupFromUri,
                                     onOpenAbout = { navController.navigate(CpanelRoutes.ABOUT) },
-                                    onOpenMainDomain = { openInWebView("My Domain", UserSettings.DEFAULT_MAIN_DOMAIN, null) },
-                                    onSignOut = onSignOut
+                                    onOpenMainDomain = { openInWebView("My Domain", UserSettings.DEFAULT_MAIN_DOMAIN, null) }
                                 )
                             }
 

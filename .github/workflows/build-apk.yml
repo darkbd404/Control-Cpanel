@@ -73,7 +73,6 @@ jobs:
             echo "::warning::sdkmanager not found; relying on Gradle automatic SDK download."
           fi
 
-          # Ensure Android SDK license hashes exist for Gradle auto-downloads
           mkdir -p "$SDK_ROOT/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" >> "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" >> "$SDK_ROOT/licenses/android-sdk-preview-license"
@@ -85,126 +84,6 @@ jobs:
           elif [ ! -f .env ]; then
             touch .env
           fi
-
-      - name: Verify or restore Firebase configuration
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          python3 - <<'PY'
-          import base64, json, os, shutil, sys, xml.sax.saxutils as sax
-
-          target = "app/google-services.json"
-          raw_secret = (os.environ.get("GOOGLE_SERVICES_JSON") or "").strip()
-          b64_secret = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or "").strip()
-
-          def decode_payload(value: str, label: str) -> str:
-              cleaned = value.lstrip("\ufeff").strip()
-              if cleaned.startswith("{"):
-                  return cleaned
-              compact = "".join(cleaned.split())
-              try:
-                  decoded = base64.b64decode(compact).decode("utf-8").lstrip("\ufeff").strip()
-                  if decoded.startswith("{"):
-                      return decoded
-              except Exception:
-                  pass
-              print(f"::error::{label} is neither valid JSON nor valid Base64-encoded JSON.")
-              sys.exit(1)
-
-          source = None
-          if raw_secret:
-              content = decode_payload(raw_secret, "GOOGLE_SERVICES_JSON")
-              with open(target, "w", encoding="utf-8") as f:
-                  f.write(content)
-              source = "GOOGLE_SERVICES_JSON secret"
-          elif b64_secret:
-              content = decode_payload(b64_secret, "GOOGLE_SERVICES_JSON_BASE64")
-              with open(target, "w", encoding="utf-8") as f:
-                  f.write(content)
-              source = "GOOGLE_SERVICES_JSON_BASE64 secret"
-          elif os.path.isfile(target):
-              source = "committed app/google-services.json"
-          elif os.path.isfile("google-services.json"):
-              shutil.copyfile("google-services.json", target)
-              source = "root google-services.json (copied to app/)"
-
-          if not source:
-              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if summary_path:
-                  with open(summary_path, "a", encoding="utf-8") as s:
-                      s.write(
-                          "### Missing `app/google-services.json`\n\n"
-                          "Firebase Auth and Firestore require `app/google-services.json` to generate "
-                          "`R.string.default_web_client_id`.\n\n"
-                          "**Quick fix (2 steps):**\n"
-                          "1. Copy the contents of `app/google-services.json` from the AI Studio code editor "
-                          "(or download it from Firebase Console → Project Settings → Android app `com.aistudio.cpanel.vkmrzx`).\n"
-                          "2. In this GitHub repo go to **Settings → Secrets and variables → Actions → New repository secret**, "
-                          "set Name to **`GOOGLE_SERVICES_JSON`**, paste the JSON directly, and re-run this workflow.\n\n"
-                          "*(Alternative: for a private repo you can upload `google-services.json` directly into the `app/` folder, "
-                          "or use a Base64 value in `GOOGLE_SERVICES_JSON_BASE64`.)*\n"
-                      )
-              print(
-                  "::error::app/google-services.json is missing! Add a GitHub Actions secret named "
-                  "GOOGLE_SERVICES_JSON with the raw contents of app/google-services.json "
-                  "(or upload app/google-services.json into the app/ folder) and re-run."
-              )
-              sys.exit(1)
-
-          try:
-              with open(target, "r", encoding="utf-8") as f:
-                  data = json.load(f)
-          except Exception as exc:
-              print(f"::error::app/google-services.json (from {source}) is not valid JSON: {exc}")
-              sys.exit(1)
-
-          clients = data.get("client") or []
-          has_web_oauth = any(
-              c.get("client_type") == 3
-              for client in clients
-              for c in (client.get("oauth_client") or [])
-          ) or any(
-              c.get("client_type") == 3
-              for client in clients
-              for c in (
-                  ((client.get("services") or {}).get("appinvite_service") or {})
-                  .get("other_platform_oauth_client")
-                  or []
-              )
-          )
-          print(f"Loaded app/google-services.json from {source} (clients={len(clients)}, web_oauth={has_web_oauth}).")
-          if not has_web_oauth:
-              print(
-                  "::warning::google-services.json has no client_type=3 web OAuth client; "
-                  "R.string.default_web_client_id may fail to generate. Re-download google-services.json after enabling Google Sign-In in Firebase."
-              )
-
-          applet_cfg = "app/src/main/res/values/firebase_applet_config.xml"
-          if not os.path.isfile(applet_cfg) and os.path.isfile("firebase.json"):
-              try:
-                  with open("firebase.json", "r", encoding="utf-8") as f:
-                      fb = json.load(f)
-                  fs_entries = fb.get("firestore")
-                  db_id = None
-                  if isinstance(fs_entries, list) and fs_entries:
-                      db_id = fs_entries[0].get("database")
-                  elif isinstance(fs_entries, dict):
-                      db_id = fs_entries.get("database")
-                  if db_id:
-                      os.makedirs(os.path.dirname(applet_cfg), exist_ok=True)
-                      escaped = sax.escape(db_id)
-                      with open(applet_cfg, "w", encoding="utf-8") as out:
-                          out.write(
-                              '<?xml version="1.0" encoding="utf-8" standalone="no"?>\n'
-                              '<resources>\n'
-                              f'    <string name="firestore_database_id" translatable="false">{escaped}</string>\n'
-                              '</resources>\n'
-                          )
-                      print("Restored firebase_applet_config.xml from firebase.json.")
-              except Exception as exc:
-                  print(f"::warning::Could not derive firebase_applet_config.xml from firebase.json: {exc}")
-          PY
 
       - name: Prepare debug.keystore for debug APK signing
         env:
@@ -228,7 +107,6 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
             echo "Generated CI debug.keystore."
           fi
-          # Verify keystore integrity (regenerate if corrupt)
           if ! keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android >/dev/null 2>&1; then
             echo "::warning::Existing debug.keystore could not be read; regenerating fresh debug.keystore."
             rm -f debug.keystore
@@ -242,7 +120,6 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -319,7 +196,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           $GRADLE_CMD :app:assembleRelease \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            "-Dorg.gradle.jvmargs=-Xmx3584m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
