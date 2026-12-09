@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -371,20 +372,22 @@ fun FilterPill(
 }
 
 @Composable
-private fun AppListRowCard(
+fun AppListRowCard(
     app: ManagedApp,
     badgeHex: String,
     onOpenApp: () -> Unit,
     onOpenDetails: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     CpanelCard(
         onClick = onOpenApp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("app_row_${app.id}"),
         cornerRadius = 18.dp,
@@ -433,10 +436,12 @@ private fun AppListRowCard(
                 }
                 AppOverflowMenu(
                     expanded = menuExpanded,
+                    isPinned = app.pinnedQuickAccess,
                     onDismiss = { menuExpanded = false },
                     onOpen = onOpenApp,
                     onDetails = onOpenDetails,
                     onEdit = onEdit,
+                    onTogglePin = onTogglePin,
                     onDelete = onDelete
                 )
             }
@@ -455,13 +460,15 @@ private fun AppListRowCard(
 }
 
 @Composable
-private fun AppGridTileCard(
+fun AppGridTileCard(
     app: ManagedApp,
     badgeHex: String,
     onOpenApp: () -> Unit,
     onOpenDetails: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -471,7 +478,7 @@ private fun AppGridTileCard(
         shape = RoundedCornerShape(20.dp),
         color = colors.cardSurface,
         border = BorderStroke(1.dp, colors.cardBorder),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("app_grid_${app.id}")
     ) {
@@ -490,10 +497,12 @@ private fun AppGridTileCard(
                 }
                 AppOverflowMenu(
                     expanded = menuExpanded,
+                    isPinned = app.pinnedQuickAccess,
                     onDismiss = { menuExpanded = false },
                     onOpen = onOpenApp,
                     onDetails = onOpenDetails,
                     onEdit = onEdit,
+                    onTogglePin = onTogglePin,
                     onDelete = onDelete
                 )
             }
@@ -533,10 +542,12 @@ private fun AppGridTileCard(
 @Composable
 private fun AppOverflowMenu(
     expanded: Boolean,
+    isPinned: Boolean = false,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
     onDetails: () -> Unit,
     onEdit: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val colors = LocalCpanelColors.current
@@ -560,6 +571,13 @@ private fun AppOverflowMenu(
             leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Color(0xFF38BDF8)) },
             onClick = { onDismiss(); onEdit() }
         )
+        if (onTogglePin != null) {
+            DropdownMenuItem(
+                text = { Text(if (isPinned) "Unpin Quick Access" else "Pin to Quick Access", color = colors.textPrimary) },
+                leadingIcon = { Icon(Icons.Filled.PushPin, null, tint = if (isPinned) Color(0xFFF59E0B) else colors.textSecondary) },
+                onClick = { onDismiss(); onTogglePin() }
+            )
+        }
         DropdownMenuItem(
             text = { Text("Delete App", color = colors.dangerRed) },
             leadingIcon = { Icon(Icons.Filled.Delete, null, tint = colors.dangerRed) },

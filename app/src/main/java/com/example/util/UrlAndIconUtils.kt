@@ -28,6 +28,8 @@ object UrlValidator {
         "javascript", "data", "file", "content", "intent", "vbscript", "blob", "about", "tel", "mailto"
     )
 
+    private val ipv4WithOptionalPortRegex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d{1,5})?([/?#].*)?$")
+
     fun validateAndNormalize(raw: String, allowEmpty: Boolean = false): UrlValidationResult {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
@@ -44,21 +46,27 @@ object UrlValidator {
         val colonIdx = lower.indexOf(':')
         if (colonIdx > 0 && !lower.startsWith("http://") && !lower.startsWith("https://")) {
             val maybeScheme = lower.substring(0, colonIdx)
-            if (maybeScheme in blockedSchemes || maybeScheme.all { it.isLetter() || it == '+' || it == '-' || it == '.' }) {
-                // Allow host:port like salam864.shop:2083 (port is digits right after colon)
+            if (maybeScheme in blockedSchemes) {
+                return UrlValidationResult.Invalid("Only http:// and https:// links are allowed")
+            }
+            if (maybeScheme.all { it.isLetter() || it == '+' || it == '-' || it == '.' }) {
                 val afterColon = lower.substring(colonIdx + 1)
                 val looksLikePort = afterColon.takeWhile { it != '/' && it != '?' && it != '#' }
                     .let { it.isNotEmpty() && it.all(Char::isDigit) }
                 if (!looksLikePort) {
-                    return UrlValidationResult.Invalid("Only http:// and https:// URLs are allowed")
+                    return UrlValidationResult.Invalid("Only http:// and https:// URLs or IP addresses are allowed")
                 }
             }
         }
 
-        val candidate = if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        val candidate = when {
+            lower.startsWith("http://") || lower.startsWith("https://") -> trimmed
+            ipv4WithOptionalPortRegex.matches(trimmed) ||
+                lower.startsWith("[") ||
+                lower == "localhost" ||
+                lower.startsWith("localhost:") ||
+                lower.startsWith("localhost/") -> "http://$trimmed"
+            else -> "https://$trimmed"
         }
 
         return try {
@@ -67,13 +75,13 @@ object UrlValidator {
             val host = parsed.host
             if (scheme != "http" && scheme != "https") {
                 UrlValidationResult.Invalid("Only http:// and https:// URLs are supported")
-            } else if (host.isNullOrBlank() || (!host.contains('.') && host != "localhost")) {
-                UrlValidationResult.Invalid("Enter a valid domain (e.g. https://salam864.shop/)")
+            } else if (host.isNullOrBlank()) {
+                UrlValidationResult.Invalid("Enter a valid website URL or IP address")
             } else {
                 UrlValidationResult.Valid(candidate)
             }
         } catch (_: Exception) {
-            UrlValidationResult.Invalid("Invalid URL format")
+            UrlValidationResult.Invalid("Invalid URL or IP format")
         }
     }
 
@@ -114,12 +122,8 @@ object UrlValidator {
         return if (normalized.isEmpty()) "category" else normalized.take(50)
     }
 
-    fun isLikelyEmbeddedAuthBlocked(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("accounts.google.com/v3/signin") ||
-            lower.contains("accounts.google.com/o/oauth2") ||
-            lower.contains("disallowed_useragent")
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun isLikelyEmbeddedAuthBlocked(url: String): Boolean = false
 }
 
 object LocalIconStorage {

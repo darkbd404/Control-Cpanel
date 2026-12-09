@@ -114,7 +114,7 @@ private const val DESKTOP_USER_AGENT =
 
 private sealed interface BrowserErrorState {
     data class LoadError(val title: String, val message: String, val failingUrl: String) : BrowserErrorState
-    data class EmbeddedBlocked(val host: String, val reason: String) : BrowserErrorState
+    data class SslWarning(val host: String, val message: String, val failingUrl: String) : BrowserErrorState
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -153,6 +153,7 @@ fun WebViewBrowserScreen(
     var fullScreen by remember(settings.fullScreenBrowserDefault) { mutableStateOf(settings.fullScreenBrowserDefault) }
     var desktopMode by remember(settings.desktopModeEnabled) { mutableStateOf(settings.desktopModeEnabled) }
     var errorState by remember { mutableStateOf<BrowserErrorState?>(null) }
+    var pendingSslHandler by remember { mutableStateOf<SslErrorHandler?>(null) }
     var defaultUserAgent by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customVideoView by remember { mutableStateOf<View?>(null) }
@@ -179,6 +180,8 @@ fun WebViewBrowserScreen(
                 } else {
                     validation.normalizedUrl
                 }
+                pendingSslHandler?.cancel()
+                pendingSslHandler = null
                 errorState = null
                 currentUrl = target
                 addressDraft = target
@@ -224,6 +227,8 @@ fun WebViewBrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingSslHandler?.cancel()
+            pendingSslHandler = null
             fileUploadCallback?.onReceiveValue(null)
             fileUploadCallback = null
             webViewRef?.let { wv ->
@@ -233,6 +238,7 @@ fun WebViewBrowserScreen(
                 wv.destroy()
             }
             webViewRef = null
+            CookieManager.getInstance().flush()
         }
     }
 
@@ -452,7 +458,7 @@ fun WebViewBrowserScreen(
                                 mixedContentMode = if (settings.httpsOnlyEnabled) {
                                     WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 } else {
-                                    WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     safeBrowsingEnabled = settings.safeBrowsingEnabled
@@ -474,16 +480,8 @@ fun WebViewBrowserScreen(
                                     val uri = request?.url ?: return false
                                     val urlStr = uri.toString()
 
-                                    // Keep ALL HTTP/HTTPS navigation strictly inside Cpanel WebView
+                                    // Keep ALL HTTP/HTTPS links (domains, ports, IPs) inside Cpanel WebView without restriction
                                     if (UrlValidator.isSafeWebNavigation(urlStr)) {
-                                        if (UrlValidator.isLikelyEmbeddedAuthBlocked(urlStr)) {
-                                            errorState = BrowserErrorState.EmbeddedBlocked(
-                                                host = UrlValidator.displayHost(urlStr),
-                                                reason = "Google OAuth and similar identity providers block embedded WebViews for account security."
-                                            )
-                                            isLoading = false
-                                            return true
-                                        }
                                         val finalTarget = if (settings.httpsOnlyEnabled && urlStr.startsWith("http://", ignoreCase = true)) {
                                             UrlValidator.upgradeToHttps(urlStr)
                                         } else {
@@ -493,12 +491,10 @@ fun WebViewBrowserScreen(
                                             view?.loadUrl(finalTarget)
                                             return true
                                         }
-                                        // Return false so THIS WebView handles the URL (never launches Chrome!)
                                         return false
                                     }
 
-                                    // Block external app redirects (intent://, market://, tel:, mailto:, etc.)
-                                    onNotify("Kept inside Cpanel — external link blocked (${uri.scheme ?: "unknown"})")
+                                    // Ignore unsafe non-web schemes without leaving the app
                                     return true
                                 }
 
@@ -515,6 +511,7 @@ fun WebViewBrowserScreen(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
                                     loadProgress = 100
+                                    CookieManager.getInstance().flush()
                                     if (!url.isNullOrBlank() && UrlValidator.isSafeWebNavigation(url)) {
                                         currentUrl = url
                                         if (!editingAddress) addressDraft = url
@@ -533,6 +530,9 @@ fun WebViewBrowserScreen(
                                     error: WebResourceError?
                                 ) {
                                     if (request?.isForMainFrame == true) {
+                                        val code = error?.errorCode ?: 0
+                                        // Ignore cancelled navigations caused by redirects
+                                        if (code == ERROR_UNSAFE_RESOURCE || code == -999) return
                                         isLoading = false
                                         val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                                             ?: "Could not connect to the server."
@@ -549,23 +549,9 @@ fun WebViewBrowserScreen(
                                     request: WebResourceRequest?,
                                     errorResponse: WebResourceResponse?
                                 ) {
-                                    if (request?.isForMainFrame == true) {
-                                        val code = errorResponse?.statusCode ?: return
-                                        val xFrame = errorResponse.responseHeaders?.entries
-                                            ?.firstOrNull { it.key.equals("X-Frame-Options", ignoreCase = true) }
-                                            ?.value
-                                        if (code == 403 && UrlValidator.isLikelyEmbeddedAuthBlocked(request.url.toString())) {
-                                            errorState = BrowserErrorState.EmbeddedBlocked(
-                                                host = UrlValidator.displayHost(request.url.toString()),
-                                                reason = "This page returned HTTP 403 restricting embedded WebView access."
-                                            )
-                                        } else if (xFrame != null && code >= 400) {
-                                            errorState = BrowserErrorState.EmbeddedBlocked(
-                                                host = UrlValidator.displayHost(request.url.toString()),
-                                                reason = "Website security policy ($xFrame) prevented embedded rendering (HTTP $code)."
-                                            )
-                                        }
-                                    }
+                                    // Do NOT intercept HTTP 401/403 or X-Frame-Options headers:
+                                    // cPanel (:2083), WHM (:2087), Webmail, and routers intentionally return
+                                    // HTTP 401 alongside their live HTML login interface!
                                 }
 
                                 override fun onReceivedSslError(
@@ -573,12 +559,12 @@ fun WebViewBrowserScreen(
                                     handler: SslErrorHandler?,
                                     error: SslError?
                                 ) {
-                                    // Always cancel untrusted SSL certificates for user safety
-                                    handler?.cancel()
                                     isLoading = false
-                                    errorState = BrowserErrorState.LoadError(
-                                        title = "SSL Certificate Warning",
-                                        message = "The security certificate for ${UrlValidator.displayHost(error?.url ?: currentUrl)} could not be verified. Connection was blocked to protect your data.",
+                                    pendingSslHandler?.cancel()
+                                    pendingSslHandler = handler
+                                    errorState = BrowserErrorState.SslWarning(
+                                        host = UrlValidator.displayHost(error?.url ?: currentUrl),
+                                        message = "The SSL certificate for ${UrlValidator.displayHost(error?.url ?: currentUrl)} is self-signed or untrusted. Proceed only if you trust this server or IP.",
                                         failingUrl = error?.url ?: currentUrl
                                     )
                                 }
@@ -666,7 +652,7 @@ fun WebViewBrowserScreen(
                     }
                 )
 
-                // Error / Embedded Compatibility Overlay (stays cleanly inside Cpanel)
+                // Error / SSL Prompt Overlay (stays cleanly inside Cpanel)
                 errorState?.let { err ->
                     Box(
                         modifier = Modifier
@@ -684,28 +670,28 @@ fun WebViewBrowserScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                val isBlocked = err is BrowserErrorState.EmbeddedBlocked
+                                val isSsl = err is BrowserErrorState.SslWarning
                                 Box(
                                     modifier = Modifier
                                         .size(62.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isBlocked) StatusOffline.copy(alpha = 0.2f)
+                                            if (isSsl) StatusOffline.copy(alpha = 0.2f)
                                             else colors.dangerRed.copy(alpha = 0.18f)
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (isBlocked) Icons.Filled.Security else Icons.Filled.WifiOff,
+                                        imageVector = if (isSsl) Icons.Filled.Security else Icons.Filled.WifiOff,
                                         contentDescription = null,
-                                        tint = if (isBlocked) StatusOffline else colors.dangerRed,
+                                        tint = if (isSsl) StatusOffline else colors.dangerRed,
                                         modifier = Modifier.size(32.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(14.dp))
                                 Text(
                                     text = when (err) {
-                                        is BrowserErrorState.EmbeddedBlocked -> stringResource(R.string.webview_blocked_title)
+                                        is BrowserErrorState.SslWarning -> "Untrusted SSL Certificate"
                                         is BrowserErrorState.LoadError -> err.title
                                     },
                                     style = MaterialTheme.typography.titleLarge,
@@ -715,7 +701,7 @@ fun WebViewBrowserScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     text = when (err) {
-                                        is BrowserErrorState.EmbeddedBlocked -> "${err.reason}\n\n${stringResource(R.string.webview_blocked_desc)}"
+                                        is BrowserErrorState.SslWarning -> err.message
                                         is BrowserErrorState.LoadError -> err.message
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
@@ -733,21 +719,41 @@ fun WebViewBrowserScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(Modifier.height(20.dp))
-                                GradientActionButton(
-                                    text = stringResource(R.string.action_retry),
-                                    icon = Icons.Filled.Refresh,
-                                    onClick = {
-                                        errorState = null
-                                        webViewRef?.reload()
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    testTag = "webview_retry_button"
-                                )
-                                Spacer(Modifier.height(10.dp))
+                                if (err is BrowserErrorState.SslWarning) {
+                                    GradientActionButton(
+                                        text = "Proceed to Site Anyway",
+                                        icon = Icons.Filled.Security,
+                                        onClick = {
+                                            pendingSslHandler?.proceed()
+                                            pendingSslHandler = null
+                                            errorState = null
+                                            isLoading = true
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "webview_ssl_proceed_button"
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                } else {
+                                    GradientActionButton(
+                                        text = stringResource(R.string.action_retry),
+                                        icon = Icons.Filled.Refresh,
+                                        onClick = {
+                                            errorState = null
+                                            webViewRef?.reload()
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "webview_retry_button"
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                }
                                 GlassOutlineButton(
                                     text = if (desktopMode) "Switch to Mobile Mode" else stringResource(R.string.webview_toggle_desktop),
                                     icon = Icons.Filled.Computer,
-                                    onClick = { applyDesktopMode(!desktopMode) },
+                                    onClick = {
+                                        pendingSslHandler?.cancel()
+                                        pendingSslHandler = null
+                                        applyDesktopMode(!desktopMode)
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(10.dp))

@@ -356,7 +356,8 @@ fun SearchScreen(
 
     val directUrlCandidate = remember(query) {
         val trimmed = query.trim()
-        if (trimmed.contains('.') && !trimmed.contains(' ')) {
+        val lower = trimmed.lowercase()
+        if (!trimmed.contains(' ') && (trimmed.contains('.') || lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("[") || lower.startsWith("localhost"))) {
             (UrlValidator.validateAndNormalize(trimmed) as? UrlValidationResult.Valid)?.normalizedUrl
         } else null
     }

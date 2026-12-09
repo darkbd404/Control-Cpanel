@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -12,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,31 +30,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,27 +76,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppCategory
+import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
 import com.example.ui.components.AnimatedServerGif
-import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CpanelBrandLogo
 import com.example.ui.components.CpanelCard
 import com.example.ui.components.EmptyStateCard
@@ -108,6 +112,7 @@ import com.example.ui.theme.StatGreenTint
 import com.example.ui.theme.StatPurpleAccent
 import com.example.ui.theme.StatPurpleTint
 import com.example.ui.theme.StatusOffline
+import com.example.util.UrlValidationResult
 import com.example.util.UrlValidator
 
 @Composable
@@ -122,6 +127,10 @@ fun DashboardScreen(
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
     onOpenAppDetails: (String) -> Unit,
+    onEditApp: (ManagedApp) -> Unit = {},
+    onDeleteApp: (ManagedApp) -> Unit = {},
+    onToggleQuickAccess: (ManagedApp) -> Unit = {},
+    onToggleLayout: (LayoutMode) -> Unit = {},
     onNavigateApps: () -> Unit,
     onNavigateDomains: () -> Unit,
     onNavigateHosting: () -> Unit,
@@ -137,9 +146,16 @@ fun DashboardScreen(
     val apps = (appsState as? UiState.Success)?.data.orEmpty()
     val categories = (categoriesState as? UiState.Success)?.data.orEmpty()
     val categoryColorMap = remember(categories) { categories.associate { it.id to it.colorHex } }
+    val layoutMode = settings.resolvedLayout()
+    val host = remember(settings.defaultHomeUrl) { UrlValidator.displayHost(settings.defaultHomeUrl) }
 
     var showProfileDialog by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
+    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var appPendingDelete by remember { mutableStateOf<ManagedApp?>(null) }
+
     LaunchedEffect(Unit) { visible = true }
 
     val quickAccessApps = remember(apps) {
@@ -147,8 +163,27 @@ fun DashboardScreen(
         if (pinned.isNotEmpty()) pinned else apps.take(3)
     }
 
-    val recentApps = remember(apps) {
-        apps.sortedByDescending { it.createdAt }.take(5)
+    val directUrlCandidate = remember(query) {
+        val trimmed = query.trim()
+        val lower = trimmed.lowercase()
+        if (trimmed.isNotEmpty() && !trimmed.contains(' ') &&
+            (trimmed.contains('.') || lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("[") || lower.startsWith("localhost"))
+        ) {
+            (UrlValidator.validateAndNormalize(trimmed) as? UrlValidationResult.Valid)?.normalizedUrl
+        } else null
+    }
+
+    val filteredApps = remember(apps, selectedCategoryId, query) {
+        val q = query.trim()
+        apps.filter { app ->
+            val catMatch = selectedCategoryId == null || app.categoryId == selectedCategoryId
+            val textMatch = q.isEmpty() ||
+                app.name.contains(q, ignoreCase = true) ||
+                app.url.contains(q, ignoreCase = true) ||
+                app.categoryName.contains(q, ignoreCase = true) ||
+                (app.description?.contains(q, ignoreCase = true) == true)
+            catMatch && textMatch
+        }
     }
 
     val totalLaunches = remember(apps) { apps.sumOf { it.openCount } }
@@ -178,7 +213,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Header Bar: Logo + Cpanel Brand + Sync + Profile
+        // 1. Header Bar: Logo + Cpanel Brand + Search + Refresh + Profile
         item(key = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -259,7 +294,7 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Dashboard Navigation Shortcuts Row (Panel / Apps / Domain / Hosting / Admin)
+        // 2. Top Navigation Shortcuts Row (Panel / Apps / Domain / Hosting / Admin)
         item(key = "nav_pills") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -315,82 +350,112 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Welcome Banner (Blue -> Indigo -> Purple radiant card with Crown badge)
-        item(key = "welcome_banner") {
+        // 3. Animated Server Machine GIF Hero Card (replaces Welcome Back banner)
+        item(key = "server_gif_hero") {
             AnimatedVisibility(
                 visible = visible,
                 enter = fadeIn(tween(380)) + slideInVertically(tween(380)) { -18 }
             ) {
-                val bannerShape = RoundedCornerShape(22.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(14.dp, bannerShape, ambientColor = Color(0xFF6D5DF6), spotColor = Color(0xFF6D5DF6))
-                        .clip(bannerShape)
-                        .background(colors.bannerBrush)
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), bannerShape)
-                        .clickable {
-                            onOpenUrl("salam864.shop", settings.defaultHomeUrl, null)
-                        }
-                        .testTag("dashboard_welcome_banner")
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF0A142D), Color(0xFF151E48), Color(0xFF0E3A5F))
+                            )
+                        )
+                        .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                        .clickable { onOpenUrl(host, settings.defaultHomeUrl, null) }
+                        .padding(14.dp)
+                        .testTag("dashboard_server_gif_hero")
                 ) {
-                    Canvas(modifier = Modifier.matchParentSize()) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.11f),
-                            radius = size.height * 0.9f,
-                            center = Offset(size.width * 0.92f, size.height * 0.18f)
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.08f),
-                            radius = size.height * 0.55f,
-                            center = Offset(size.width * 0.12f, size.height * 0.95f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
+                                .fillMaxWidth()
+                                .height(144.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.18f))
-                                .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
-                            contentAlignment = Alignment.Center
+                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.WorkspacePremium,
-                                contentDescription = null,
-                                tint = Color(0xFFFFCA28),
-                                modifier = Modifier.size(32.dp)
+                            AnimatedServerGif(
+                                gifResId = R.raw.gif_server_rack,
+                                fallbackResId = R.drawable.img_server_machine_rack,
+                                contentDescription = "Animated server cluster rack",
+                                modifier = Modifier.fillMaxSize()
                             )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color(0xD9070D1E))
+                                        )
+                                    )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Storage,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SERVER CONTROL ENDPOINTS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFBAE6FD)
+                                    )
+                                    Text(
+                                        text = host,
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                ServerStatusPulseDot(isOnline = isOnline, dotSize = 8.dp)
+                            }
                         }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            val firstName = userDisplayName?.trim()?.split(" ")?.firstOrNull().orEmpty()
-                            Text(
-                                text = if (firstName.isNotEmpty()) "Welcome Back, $firstName!" else stringResource(R.string.welcome_banner_title),
-                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+
+                        ServerMachineRackVisualizer(isOnline = isOnline, compact = true)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HomeEndpointChip(
+                                icon = Icons.Filled.Dns,
+                                label = "cPanel :2083",
+                                tint = Color(0xFFFF8811),
+                                onClick = { onOpenUrl("cPanel", "https://$host:2083/", null) },
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = stringResource(R.string.welcome_banner_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.9f),
-                                maxLines = 2
+                            HomeEndpointChip(
+                                icon = Icons.Filled.Mail,
+                                label = "Webmail",
+                                tint = Color(0xFF38BDF8),
+                                onClick = { onOpenUrl("Webmail", "https://webmail.$host/", null) },
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Tap to open ${UrlValidator.displayHost(settings.defaultHomeUrl)} →",
-                                fontFamily = MonoFontFamily,
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.95f),
-                                fontWeight = FontWeight.Medium
+                            HomeEndpointChip(
+                                icon = Icons.Filled.Terminal,
+                                label = "WHM :2087",
+                                tint = Color(0xFFC084FC),
+                                onClick = { onOpenUrl("WHM", "https://$host:2087/", null) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -398,7 +463,7 @@ fun DashboardScreen(
             }
         }
 
-        // 4. Four Tinted Stat Cards Row (matching screenshot #1)
+        // 4. Four Tinted Stat Cards Row
         item(key = "stats_row") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -437,7 +502,7 @@ fun DashboardScreen(
                     label = if (totalLaunches > 0) "Launches" else "Access",
                     tintBg = if (colors.isDark) StatAmberTint else Color(0xFFFFEDD5),
                     accent = StatAmberAccent,
-                    onClick = { onOpenUrl("salam864.shop", settings.defaultHomeUrl, null) },
+                    onClick = { onOpenUrl(host, settings.defaultHomeUrl, null) },
                     modifier = Modifier.weight(1f).testTag("stat_fast_access")
                 )
             }
@@ -507,7 +572,7 @@ fun DashboardScreen(
             }
         }
 
-        // 6. System Online Status Pill + Live Server Machine Node Card
+        // 6. System Online Status Pill
         item(key = "system_status") {
             val dotColor = if (isOnline) colors.onlineGreen else StatusOffline
             CpanelCard(
@@ -516,7 +581,7 @@ fun DashboardScreen(
                 borderColor = dotColor.copy(alpha = 0.38f),
                 backgroundColor = if (colors.isDark) Color(0xFF0E1B2B) else colors.cardSurface,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                onClick = { onOpenUrl("salam864.shop", settings.defaultHomeUrl, null) }
+                onClick = { onOpenUrl(host, settings.defaultHomeUrl, null) }
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -531,7 +596,7 @@ fun DashboardScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "• ${UrlValidator.displayHost(settings.defaultHomeUrl)}",
+                        text = "• $host",
                         fontFamily = MonoFontFamily,
                         fontSize = 11.5.sp,
                         color = colors.textSecondary,
@@ -549,61 +614,6 @@ fun DashboardScreen(
             }
         }
 
-        // 6b. Live Server Machine Telemetry Card (Animated GIF + Rack Canvas)
-        item(key = "server_machine_telemetry") {
-            CpanelCard(
-                modifier = Modifier.fillMaxWidth().testTag("dashboard_server_machine_card"),
-                cornerRadius = 20.dp,
-                borderColor = Color(0xFF38BDF8).copy(alpha = 0.32f),
-                contentPadding = PaddingValues(14.dp),
-                onClick = onNavigateHosting
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        ) {
-                            AnimatedServerGif(
-                                gifResId = R.raw.gif_server_node,
-                                fallbackResId = R.drawable.img_server_node_core,
-                                contentDescription = "Live server node animation",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Server Cluster & Node Matrix",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isOnline) "Real-time blades active • Tap for Hosting Manager" else "Local standby mode",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open Hosting Manager",
-                            tint = colors.accentStart
-                        )
-                    }
-                    ServerMachineRackVisualizer(isOnline = isOnline, compact = true)
-                }
-            }
-        }
-
         // 7. Error State Banner (if database stream reported error)
         if (appsState is UiState.Error) {
             item(key = "apps_error") {
@@ -617,108 +627,263 @@ fun DashboardScreen(
             }
         }
 
-        // 8. Recently Added Apps Section
-        item(key = "recent_header") {
+        // 8. ALL Apps & Full Apps Controls directly on Home Screen
+        item(key = "home_all_apps_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.section_recent_apps),
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
-                    color = colors.textPrimary
-                )
-                TextButton(
-                    onClick = onNavigateApps,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("dashboard_view_all_apps")
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.action_view_all),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.accentStart
+                        text = "All Apps (${apps.size})",
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Search, filter, grid/list & manage links",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (searchExpanded) {
+                            query = ""
+                            searchExpanded = false
+                        } else {
+                            searchExpanded = true
+                        }
+                    },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .testTag("home_apps_search_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = stringResource(R.string.action_search),
+                        tint = colors.textPrimary
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        onToggleLayout(if (layoutMode == LayoutMode.LIST) LayoutMode.GRID else LayoutMode.LIST)
+                    },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .testTag("home_apps_layout_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (layoutMode == LayoutMode.LIST) Icons.Filled.GridView else Icons.AutoMirrored.Filled.ViewList,
+                        contentDescription = "Toggle grid or list layout",
+                        tint = colors.textPrimary
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.primaryButtonBrush)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onNavigateAddApp)
+                        .testTag("home_apps_add_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.action_add_app),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
         }
 
-        if (recentApps.isEmpty() && appsState is UiState.Success) {
-            item(key = "recent_empty") {
+        if (searchExpanded) {
+            item(key = "home_apps_search_bar") {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_apps_search_input"),
+                    placeholder = {
+                        Text(
+                            "Filter apps or type http:// / https:// / IP to open...",
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = colors.textSecondary) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear", tint = colors.textSecondary)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            if (directUrlCandidate != null) {
+                                onOpenUrl(UrlValidator.displayHost(directUrlCandidate), directUrlCandidate, null)
+                            }
+                        }
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.inputBg,
+                        unfocusedContainerColor = colors.inputBg,
+                        focusedBorderColor = colors.accentMid,
+                        unfocusedBorderColor = colors.cardBorder,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    )
+                )
+            }
+        }
+
+        if (directUrlCandidate != null) {
+            item(key = "home_direct_url_launch") {
+                CpanelCard(
+                    onClick = { onOpenUrl(UrlValidator.displayHost(directUrlCandidate), directUrlCandidate, null) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_open_direct_url"),
+                    borderColor = colors.accentMid,
+                    contentPadding = PaddingValues(13.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.primaryButtonBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.OpenInBrowser, null, tint = Color.White)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Open Link / IP in Browser",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.accentStart
+                            )
+                            Text(
+                                text = directUrlCandidate,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.accentStart)
+                    }
+                }
+            }
+        }
+
+        // Category Filter Pills directly on Home
+        item(key = "home_category_filters") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item(key = "home_filter_all") {
+                    FilterPill(
+                        label = "All (${apps.size})",
+                        selected = selectedCategoryId == null,
+                        onClick = { selectedCategoryId = null },
+                        testTag = "home_filter_pill_all"
+                    )
+                }
+                items(categories, key = { "home_filter_${it.id}" }) { cat ->
+                    val count = apps.count { it.categoryId == cat.id }
+                    FilterPill(
+                        label = "${cat.name} ($count)",
+                        selected = selectedCategoryId == cat.id,
+                        onClick = {
+                            selectedCategoryId = if (selectedCategoryId == cat.id) null else cat.id
+                        },
+                        testTag = "home_filter_pill_${cat.slug}"
+                    )
+                }
+            }
+        }
+
+        if (filteredApps.isEmpty() && appsState is UiState.Success) {
+            item(key = "home_apps_empty") {
                 EmptyStateCard(
                     icon = Icons.Filled.GridView,
-                    title = "No apps yet",
-                    subtitle = "Add your first domain, hosting panel, or website to launch it inside Cpanel.",
+                    title = if (query.isNotBlank()) "No matching apps" else "No apps in this category",
+                    subtitle = if (query.isNotBlank()) {
+                        "Tap the card above to open any URL or IP directly, or clear your search filter."
+                    } else {
+                        "Add your domain, hosting panel, server IP, or website to launch inside Cpanel."
+                    },
                     actionLabel = stringResource(R.string.action_add_app),
                     onAction = onNavigateAddApp
                 )
             }
+        } else if (layoutMode == LayoutMode.LIST) {
+            items(filteredApps, key = { "home_app_row_${it.id}" }) { app ->
+                AppListRowCard(
+                    app = app,
+                    badgeHex = categoryColorMap[app.categoryId] ?: "#10B981",
+                    onOpenApp = { onOpenUrl(app.name, app.url, app.id) },
+                    onOpenDetails = { onOpenAppDetails(app.id) },
+                    onEdit = { onEditApp(app) },
+                    onTogglePin = { onToggleQuickAccess(app) },
+                    onDelete = { appPendingDelete = app }
+                )
+            }
         } else {
-            itemsIndexed(recentApps, key = { _, app -> "recent_${app.id}" }) { index, app ->
-                AnimatedVisibility(
-                    visible = visible,
-                    enter = fadeIn(tween(260, delayMillis = (index * 45).coerceAtMost(220))) +
-                        slideInVertically(tween(260, delayMillis = (index * 45).coerceAtMost(220))) { 16 }
+            val pairedRows = filteredApps.chunked(2)
+            items(pairedRows, key = { row -> "home_grid_" + row.joinToString("_") { it.id } }) { rowApps ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CpanelCard(
-                        onClick = { onOpenUrl(app.name, app.url, app.id) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("recent_app_${app.id}"),
-                        cornerRadius = 18.dp,
-                        contentPadding = PaddingValues(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ManagedAppIcon(app = app, size = 46.dp, cornerRadius = 13.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = app.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    CategoryBadge(
-                                        label = app.categoryName,
-                                        colorHex = categoryColorMap[app.categoryId] ?: "#10B981"
-                                    )
-                                }
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = app.url,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 11.5.sp,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onOpenAppDetails(app.id) },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Details for ${app.name}",
-                                    tint = colors.textSecondary
-                                )
-                            }
-                        }
+                    rowApps.forEach { app ->
+                        AppGridTileCard(
+                            app = app,
+                            badgeHex = categoryColorMap[app.categoryId] ?: "#10B981",
+                            onOpenApp = { onOpenUrl(app.name, app.url, app.id) },
+                            onOpenDetails = { onOpenAppDetails(app.id) },
+                            onEdit = { onEditApp(app) },
+                            onTogglePin = { onToggleQuickAccess(app) },
+                            onDelete = { appPendingDelete = app },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowApps.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
         }
 
         item(key = "bottom_spacer") {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
         }
+    }
+
+    appPendingDelete?.let { target ->
+        DeleteAppConfirmDialog(
+            appName = target.name,
+            onConfirm = {
+                onDeleteApp(target)
+                appPendingDelete = null
+            },
+            onDismiss = { appPendingDelete = null }
+        )
     }
 
     if (showProfileDialog) {
@@ -783,6 +948,40 @@ fun DashboardScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun HomeEndpointChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
+        modifier = modifier.defaultMinSize(minHeight = 60.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
