@@ -1,8 +1,10 @@
 package com.example.data.model
 
-import androidx.room.Entity
-import androidx.room.Index
-import androidx.room.PrimaryKey
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
 
 enum class AccentPreset(val label: String, val previewHex: String) {
     ORANGE("Solar Orange", "#FF5E0E"),
@@ -26,27 +28,38 @@ enum class LayoutMode(val label: String) {
     }
 }
 
-@Entity(
-    tableName = "categories",
-    indices = [Index(value = ["sortOrder"])]
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String? = null,
+    val email: String? = null,
+    val photoUrl: String? = null,
+    val seeded: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
+
+@Keep
+@IgnoreExtraProperties
 data class AppCategory(
-    @PrimaryKey val id: String = "",
+    @DocumentId val id: String = "",
+    val userId: String = "",
     val name: String = "",
     val slug: String = "",
     val colorHex: String = "#10B981",
     val iconKey: String = "folder",
     val sortOrder: Long = 0L,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
-@Entity(
-    tableName = "apps",
-    indices = [Index(value = ["sortOrder"]), Index(value = ["categoryId"])]
-)
+@Keep
+@IgnoreExtraProperties
 data class ManagedApp(
-    @PrimaryKey val id: String = "",
+    @DocumentId val id: String = "",
+    val userId: String = "",
     val name: String = "",
     val url: String = "",
     val categoryId: String = "",
@@ -59,14 +72,16 @@ data class ManagedApp(
     val pinnedQuickAccess: Boolean = false,
     val sortOrder: Long = 0L,
     val openCount: Long = 0L,
-    val lastOpenedAt: Long? = null,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    val lastOpenedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
-@Entity(tableName = "settings")
+@Keep
+@IgnoreExtraProperties
 data class UserSettings(
-    @PrimaryKey val id: String = DOC_ID,
+    @DocumentId val id: String = "",
+    val userId: String = "",
     val darkModeEnabled: Boolean = true,
     val accentPreset: String = AccentPreset.ORANGE.name,
     val layoutMode: String = LayoutMode.LIST.name,
@@ -79,9 +94,8 @@ data class UserSettings(
     val safeBrowsingEnabled: Boolean = true,
     val autoReloadEnabled: Boolean = true,
     val fullScreenBrowserDefault: Boolean = false,
-    val workspaceSeeded: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     fun resolvedAccent(): AccentPreset = AccentPreset.fromRaw(accentPreset)
     fun resolvedLayout(): LayoutMode = LayoutMode.fromRaw(layoutMode)

@@ -79,6 +79,7 @@ import com.example.R
 import com.example.data.model.AccentPreset
 import com.example.data.model.LayoutMode
 import com.example.data.model.UserSettings
+import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CpanelBrandLogo
 import com.example.ui.components.CpanelCard
 import com.example.ui.components.CpanelTextField
@@ -86,6 +87,7 @@ import com.example.ui.components.CpanelToggleSwitch
 import com.example.ui.components.CpanelTopBar
 import com.example.ui.components.GlassOutlineButton
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.ServerMachineRackVisualizer
 import com.example.ui.theme.BannerBlue
 import com.example.ui.theme.BannerIndigo
 import com.example.ui.theme.BannerPurple
@@ -96,6 +98,7 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    userEmail: String?,
     onBack: (() -> Unit)? = null,
     onDarkModeChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
@@ -114,11 +117,13 @@ fun SettingsScreen(
     onImportBackup: (Uri) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenMainDomain: () -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
     var showHomeUrlDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -323,7 +328,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Panel Info (matching screenshot #7)
+            // Panel Info & Cloud Account
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsSectionTitle("Panel Info")
@@ -338,16 +343,18 @@ fun SettingsScreen(
                                 onClick = onOpenMainDomain
                             )
                             HorizontalDivider(color = colors.subtleBorder)
-                            SettingsInfoRow("Storage", "Private • On-Device SQLite")
+                            SettingsInfoRow("Cloud Account", userEmail ?: "Google Sign-In Active")
+                            HorizontalDivider(color = colors.subtleBorder)
+                            SettingsInfoRow("Storage", "Cloud Sync • Firebase Firestore")
                         }
                     }
                 }
             }
 
-            // Backup & Restore Actions
+            // Backup, About & Sign Out
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SettingsSectionTitle("Backup & Data")
+                    SettingsSectionTitle("Backup & Account")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -373,6 +380,15 @@ fun SettingsScreen(
                         onClick = onOpenAbout,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "settings_about_button"
+                    )
+                    GlassOutlineButton(
+                        text = stringResource(R.string.auth_sign_out),
+                        icon = Icons.AutoMirrored.Filled.Logout,
+                        onClick = { showSignOutDialog = true },
+                        contentColor = colors.dangerRed,
+                        borderColor = colors.dangerRed.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "settings_sign_out_button"
                     )
                 }
             }
@@ -433,6 +449,33 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            containerColor = colors.cardSurface,
+            title = { Text("Sign out of Cpanel?", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "Your cloud-synced apps, domains, and categories remain safely stored in your Google workspace.",
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSignOutDialog = false
+                    onSignOut()
+                }) {
+                    Text(stringResource(R.string.auth_sign_out), color = colors.dangerRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
                     Text("Cancel", color = colors.textSecondary)
                 }
             }
@@ -601,8 +644,27 @@ fun AboutScreen(
                         .padding(horizontal = 24.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    CpanelBrandLogo(size = 86.dp, cornerRadius = 22.dp, fontSize = 40.sp)
-                    Spacer(Modifier.height(18.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(106.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .border(1.5.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                    ) {
+                        AnimatedServerGif(
+                            gifResId = R.raw.gif_server_node,
+                            fallbackResId = R.drawable.img_server_node_core,
+                            contentDescription = "Cpanel animated server node",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                        ) {
+                            CpanelBrandLogo(size = 34.dp, cornerRadius = 10.dp, fontSize = 16.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = stringResource(R.string.brand_title),
                         style = MaterialTheme.typography.headlineLarge,
@@ -622,7 +684,9 @@ fun AboutScreen(
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(18.dp))
+                    ServerMachineRackVisualizer(isOnline = true, compact = true)
+                    Spacer(Modifier.height(18.dp))
 
                     CpanelCard(
                         modifier = Modifier.fillMaxWidth(),

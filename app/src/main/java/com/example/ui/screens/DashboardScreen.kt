@@ -89,11 +89,14 @@ import com.example.data.model.AppCategory
 import com.example.data.model.ManagedApp
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
+import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CpanelBrandLogo
 import com.example.ui.components.CpanelCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ManagedAppIcon
+import com.example.ui.components.ServerMachineRackVisualizer
+import com.example.ui.components.ServerStatusPulseDot
 import com.example.ui.theme.LocalCpanelColors
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.StatAmberAccent
@@ -114,6 +117,9 @@ fun DashboardScreen(
     settings: UserSettings,
     isOnline: Boolean,
     isRefreshing: Boolean,
+    userDisplayName: String?,
+    userEmail: String?,
+    userPhotoUrl: String?,
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
     onOpenAppDetails: (String) -> Unit,
@@ -125,6 +131,7 @@ fun DashboardScreen(
     onNavigateAddApp: () -> Unit,
     onNavigateSearch: () -> Unit,
     onNavigateSettings: () -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
@@ -142,7 +149,7 @@ fun DashboardScreen(
     }
 
     val recentApps = remember(apps) {
-        apps.sortedByDescending { it.createdAt }.take(5)
+        apps.sortedByDescending { it.createdAt?.seconds ?: 0L }.take(5)
     }
 
     val totalLaunches = remember(apps) { apps.sumOf { it.openCount } }
@@ -158,12 +165,6 @@ fun DashboardScreen(
     )
 
     val infiniteTransition = rememberInfiniteTransition(label = "dash_anim")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
-        label = "online_pulse"
-    )
     val spinAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -248,12 +249,21 @@ fun DashboardScreen(
                         .testTag("dashboard_profile_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = "Admin workspace",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (!userPhotoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = userPhotoUrl,
+                                contentDescription = userDisplayName ?: "Account profile",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = userDisplayName ?: "Account profile",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -369,8 +379,9 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            val firstName = userDisplayName?.trim()?.split(" ")?.firstOrNull().orEmpty()
                             Text(
-                                text = stringResource(R.string.welcome_banner_title),
+                                text = if (firstName.isNotEmpty()) "Welcome Back, $firstName!" else stringResource(R.string.welcome_banner_title),
                                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
                                 color = Color.White,
                                 maxLines = 1,
@@ -506,7 +517,7 @@ fun DashboardScreen(
             }
         }
 
-        // 6. System Online Status Pill (matching screenshot #1)
+        // 6. System Online Status Pill + Live Server Machine Node Card
         item(key = "system_status") {
             val dotColor = if (isOnline) colors.onlineGreen else StatusOffline
             CpanelCard(
@@ -514,28 +525,15 @@ fun DashboardScreen(
                 cornerRadius = 15.dp,
                 borderColor = dotColor.copy(alpha = 0.38f),
                 backgroundColor = if (colors.isDark) Color(0xFF0E1B2B) else colors.cardSurface,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 onClick = { onOpenUrl("salam864.shop", settings.defaultHomeUrl, null) }
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(dotColor.copy(alpha = pulseAlpha * 0.35f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.5.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
+                    ServerStatusPulseDot(isOnline = isOnline, dotSize = 8.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isOnline) stringResource(R.string.status_system_online) else stringResource(R.string.status_system_offline),
                         style = MaterialTheme.typography.titleSmall,
@@ -557,6 +555,61 @@ fun DashboardScreen(
                         fontSize = 11.5.sp,
                         color = colors.textMuted
                     )
+                }
+            }
+        }
+
+        // 6b. Live Server Machine Telemetry Card (Animated GIF + Rack Canvas)
+        item(key = "server_machine_telemetry") {
+            CpanelCard(
+                modifier = Modifier.fillMaxWidth().testTag("dashboard_server_machine_card"),
+                cornerRadius = 20.dp,
+                borderColor = Color(0xFF38BDF8).copy(alpha = 0.32f),
+                contentPadding = PaddingValues(14.dp),
+                onClick = onNavigateHosting
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        ) {
+                            AnimatedServerGif(
+                                gifResId = R.raw.gif_server_node,
+                                fallbackResId = R.drawable.img_server_node_core,
+                                contentDescription = "Live server node animation",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Server Cluster & Node Matrix",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isOnline) "Real-time blades active • Tap for Hosting Manager" else "Local standby mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open Hosting Manager",
+                            tint = colors.accentStart
+                        )
+                    }
+                    ServerMachineRackVisualizer(isOnline = isOnline, compact = true)
                 }
             }
         }
@@ -686,16 +739,25 @@ fun DashboardScreen(
             textContentColor = colors.textSecondary,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CpanelBrandLogo(size = 38.dp, cornerRadius = 10.dp, fontSize = 17.sp)
+                    if (!userPhotoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = userPhotoUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(40.dp).clip(CircleShape)
+                        )
+                    } else {
+                        CpanelBrandLogo(size = 38.dp, cornerRadius = 10.dp, fontSize = 17.sp)
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Cpanel Admin",
+                            text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Cpanel Account",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "salam864.shop",
+                            text = userEmail?.takeIf { it.isNotBlank() } ?: "salam864.shop",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -704,7 +766,7 @@ fun DashboardScreen(
             },
             text = {
                 Text(
-                    text = "Private on-device workspace active. ${apps.size} app(s) and ${categories.size} category(ies) are saved locally in SQLite. Use Settings to export or restore a JSON backup anytime.",
+                    text = "Synced via Google Account & Firebase Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -712,19 +774,31 @@ fun DashboardScreen(
                 TextButton(
                     onClick = {
                         showProfileDialog = false
-                        onNavigateAdmin()
+                        onSignOut()
                     },
-                    modifier = Modifier.testTag("profile_open_admin_button")
+                    modifier = Modifier.testTag("profile_sign_out_button")
                 ) {
-                    Text("Admin Panel", color = colors.accentStart, fontWeight = FontWeight.Bold)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        tint = colors.dangerRed,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.auth_sign_out), color = colors.dangerRed, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showProfileDialog = false
-                    onNavigateSettings()
-                }) {
-                    Text("Settings", color = colors.textSecondary)
+                Row {
+                    TextButton(onClick = {
+                        showProfileDialog = false
+                        onNavigateAdmin()
+                    }) {
+                        Text("Admin", color = colors.accentStart)
+                    }
+                    TextButton(onClick = { showProfileDialog = false }) {
+                        Text("Close", color = colors.textSecondary)
+                    }
                 }
             }
         )

@@ -68,6 +68,7 @@ import com.example.R
 import com.example.data.model.AppCategory
 import com.example.data.model.ManagedApp
 import com.example.data.model.UserSettings
+import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CpanelCard
 import com.example.ui.components.CpanelTopBar
@@ -75,6 +76,8 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.GlassOutlineButton
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.ManagedAppIcon
+import com.example.ui.components.ServerMachineRackVisualizer
+import com.example.ui.components.ServerStatusPulseDot
 import com.example.ui.components.resolveIconVector
 import com.example.ui.theme.LocalCpanelColors
 import com.example.ui.theme.MonoFontFamily
@@ -369,48 +372,78 @@ fun HostingManagerScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(Color(0xFF151E48), Color(0xFF1E3A8A), Color(0xFF0E7490))
+                                listOf(Color(0xFF0A142D), Color(0xFF151E48), Color(0xFF0E3A5F))
                             )
                         )
                         .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.4f), RoundedCornerShape(22.dp))
-                        .padding(18.dp)
+                        .padding(16.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.White.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Storage,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "SERVER CONTROL ENDPOINTS",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFBAE6FD)
-                                )
-                                Text(
-                                    text = host,
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isOnline) colors.onlineGreen else StatusOffline)
+                        // Animated Server Rack GIF Showcase
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(136.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        ) {
+                            AnimatedServerGif(
+                                gifResId = R.raw.gif_server_rack,
+                                fallbackResId = R.drawable.img_server_machine_rack,
+                                contentDescription = "Animated server cluster rack",
+                                modifier = Modifier.fillMaxSize()
                             )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color(0xD9070D1E))
+                                        )
+                                    )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Storage,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SERVER CONTROL ENDPOINTS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFBAE6FD)
+                                    )
+                                    Text(
+                                        text = host,
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                ServerStatusPulseDot(isOnline = isOnline, dotSize = 8.dp)
+                            }
                         }
+
+                        // Live animated blade & cooling fan telemetry
+                        ServerMachineRackVisualizer(isOnline = isOnline, compact = true)
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             QuickToolChip(
