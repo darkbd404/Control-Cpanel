@@ -118,7 +118,7 @@ fun DashboardScreen(
     isOnline: Boolean,
     isRefreshing: Boolean,
     userDisplayName: String?,
-    userPhoneNumber: String?,
+    userAccountLabel: String?,
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
     onOpenAppDetails: (String) -> Unit,
@@ -250,7 +250,7 @@ fun DashboardScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.Person,
-                            contentDescription = userDisplayName ?: userPhoneNumber ?: "Account profile",
+                            contentDescription = userDisplayName ?: userAccountLabel ?: "Account profile",
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
@@ -738,7 +738,7 @@ fun DashboardScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = userPhoneNumber?.takeIf { it.isNotBlank() } ?: "salam864.shop",
+                            text = userAccountLabel?.takeIf { it.isNotBlank() } ?: "salam864.shop",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -747,7 +747,7 @@ fun DashboardScreen(
             },
             text = {
                 Text(
-                    text = "Synced via Mobile OTP & Firebase Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
+                    text = "Synced via Firebase Auth & Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

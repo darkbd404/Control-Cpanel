@@ -18,15 +18,22 @@
     <string name="nav_admin">Admin</string>
 
     <!-- Auth -->
-    <string name="auth_welcome_title">Sign up with Mobile</string>
-    <string name="auth_welcome_desc">Enter your mobile number to receive a 6-digit SMS OTP and sync your domains, hosting panels, and custom apps.</string>
+    <string name="auth_welcome_title">Sign Up &amp; Login</string>
+    <string name="auth_welcome_desc">Verify once with Name &amp; Gmail or Mobile OTP, then log in anytime.</string>
+    <string name="auth_tab_gmail">Gmail</string>
+    <string name="auth_tab_mobile">Mobile</string>
+    <string name="auth_mode_signup">Sign Up</string>
+    <string name="auth_mode_login">Log In</string>
+    <string name="auth_gmail_signup_button">Verify &amp; Sign Up with Gmail</string>
+    <string name="auth_gmail_login_button">Log In with Gmail</string>
     <string name="auth_send_otp_button">Send OTP Code</string>
     <string name="auth_verify_otp_button">Verify &amp; Continue</string>
     <string name="auth_resend_otp">Resend OTP</string>
     <string name="auth_sign_out">Sign Out</string>
     <string name="auth_phone_label">Mobile Number</string>
+    <string name="auth_gmail_label">Gmail Address</string>
     <string name="auth_otp_label">6-Digit OTP Code</string>
-    <string name="auth_name_label">Your Name (Optional)</string>
+    <string name="auth_name_label">Your Name</string>
 
     <!-- Dashboard -->
     <string name="welcome_banner_title">Welcome Back!</string>

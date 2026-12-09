@@ -80,7 +80,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.auth.performSignOut
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.credentials.CredentialManager
+import com.example.auth.performUnifiedSignOut
 import com.example.data.CpanelRepository
 import com.example.data.model.AccentPreset
 import com.example.data.model.ManagedApp
@@ -207,6 +209,8 @@ fun CpanelRootApp() {
             }
             RootStage.MAIN -> {
                 val user = currentUser
+                val rootScope = rememberCoroutineScope()
+                val credentialManager = remember(context) { CredentialManager.create(context) }
                 if (user != null) {
                     androidx.compose.runtime.key(user.uid) {
                         val vm: CpanelViewModel = viewModel(
@@ -216,6 +220,8 @@ fun CpanelRootApp() {
                                     CpanelViewModel(
                                         userId = user.uid,
                                         userDisplayName = user.displayName,
+                                        userEmail = user.email,
+                                        userPhotoUrl = user.photoUrl?.toString(),
                                         userPhoneNumber = user.phoneNumber,
                                         repository = CpanelRepository(appContext),
                                         appContext = appContext
@@ -226,9 +232,10 @@ fun CpanelRootApp() {
                         CpanelMainShell(
                             viewModel = vm,
                             userDisplayName = user.displayName,
+                            userEmail = user.email,
                             userPhoneNumber = user.phoneNumber,
                             onSignOut = {
-                                performSignOut {
+                                performUnifiedSignOut(credentialManager, rootScope) {
                                     currentUser = null
                                 }
                             }
@@ -244,6 +251,7 @@ fun CpanelRootApp() {
 private fun CpanelMainShell(
     viewModel: CpanelViewModel,
     userDisplayName: String?,
+    userEmail: String?,
     userPhoneNumber: String?,
     onSignOut: () -> Unit
 ) {
@@ -438,7 +446,8 @@ private fun CpanelMainShell(
                                     isOnline = isOnline,
                                     isRefreshing = isRefreshing,
                                     userDisplayName = userDisplayName,
-                                    userPhoneNumber = userPhoneNumber,
+                                    userAccountLabel = userEmail?.takeIf { it.isNotBlank() }
+                                        ?: userPhoneNumber,
                                     onRefresh = viewModel::refreshWorkspace,
                                     onOpenUrl = ::openInWebView,
                                     onOpenAppDetails = { appId -> navController.navigate(CpanelRoutes.appDetails(appId)) },
@@ -699,7 +708,8 @@ private fun CpanelMainShell(
                             composable(CpanelRoutes.SETTINGS) {
                                 SettingsScreen(
                                     settings = settings,
-                                    userPhoneNumber = userPhoneNumber,
+                                    userAccountLabel = userEmail?.takeIf { it.isNotBlank() }
+                                        ?: userPhoneNumber,
                                     onDarkModeChange = viewModel::setDarkMode,
                                     onAccentPresetChange = viewModel::setAccentPreset,
                                     onLayoutModeChange = viewModel::setLayoutMode,

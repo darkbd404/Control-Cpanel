@@ -98,7 +98,7 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
-    userPhoneNumber: String?,
+    userAccountLabel: String?,
     onBack: (() -> Unit)? = null,
     onDarkModeChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
@@ -343,7 +343,7 @@ fun SettingsScreen(
                                 onClick = onOpenMainDomain
                             )
                             HorizontalDivider(color = colors.subtleBorder)
-                            SettingsInfoRow("Mobile Account", userPhoneNumber ?: "Mobile Auth Active")
+                            SettingsInfoRow("Account", userAccountLabel ?: "Cloud Account Active")
                             HorizontalDivider(color = colors.subtleBorder)
                             SettingsInfoRow("Storage", "Cloud Sync • Firebase Firestore")
                         }
