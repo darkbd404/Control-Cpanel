@@ -116,12 +116,7 @@ jobs:
             DB_NAME=$(python3 -c "import json; d=json.load(open('firebase.json')); print(d['firestore'][0]['database'])" 2>/dev/null || true)
             if [ -n "$DB_NAME" ]; then
               mkdir -p app/src/main/res/values
-              cat > app/src/main/res/values/firebase_applet_config.xml <<EOF
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="firestore_database_id" translatable="false">$DB_NAME</string>
-</resources>
-EOF
+              printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="firestore_database_id" translatable="false">%s</string>\n</resources>\n' "$DB_NAME" > app/src/main/res/values/firebase_applet_config.xml
               echo "Restored app/src/main/res/values/firebase_applet_config.xml from firebase.json."
             fi
           fi
