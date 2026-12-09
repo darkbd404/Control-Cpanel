@@ -228,7 +228,7 @@ private fun mapPhoneAuthException(e: Exception): String {
         if (e.errorCode == "ERROR_OPERATION_NOT_ALLOWED" ||
             e.message?.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) == true
         ) {
-            return "Phone OTP sign-in is not enabled yet in Firebase Console. Enable Authentication -> Sign-in method -> Phone for this project."
+            return "Phone OTP is turned off on Firebase project gen-lang-client-0389462710. Open Firebase Console -> Authentication -> Sign-in method -> enable Phone."
         }
         if (e.errorCode == "ERROR_INVALID_VERIFICATION_CODE") {
             return "Incorrect OTP code. Please check your SMS and re-enter the 6 digits."
@@ -238,9 +238,17 @@ private fun mapPhoneAuthException(e: Exception): String {
         }
     }
     val raw = e.localizedMessage ?: return "Verification failed. Please try again."
-    return if (raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true)) {
-        "Phone OTP sign-in is not enabled yet in Firebase Console. Enable Authentication -> Sign-in method -> Phone for this project."
-    } else {
-        raw
+    return when {
+        raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ->
+            "Phone OTP is turned off on Firebase project gen-lang-client-0389462710. Open Firebase Console -> Authentication -> Sign-in method -> enable Phone."
+        raw.contains("BILLING_NOT_ENABLED", ignoreCase = true) ->
+            "Firebase live SMS requires the Blaze plan, or add a test phone number under Firebase Console -> Authentication -> Sign-in method -> Phone."
+        raw.contains("MISSING_CLIENT_IDENTIFIER", ignoreCase = true) ||
+            raw.contains("APP_NOT_AUTHORIZED", ignoreCase = true) ->
+            "App verification failed. Confirm your APK SHA-1/SHA-256 fingerprint is registered in Firebase Console Project Settings."
+        raw.contains("CAPTCHA_CHECK_FAILED", ignoreCase = true) ->
+            "reCAPTCHA verification did not complete. Please retry and complete the challenge."
+        else -> raw
     }
 }
+
