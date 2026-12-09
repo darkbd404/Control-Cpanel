@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +40,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
@@ -121,8 +123,9 @@ fun AnimatedServerGif(
 }
 
 /**
- * Live animated server-machine rack visualizer featuring blinking blade LEDs,
- * rotating dual cooling turbines, network packet flow, and activity bars.
+ * Realistic Data Center 4U server rack machine visualizer with brushed-steel rack rails,
+ * NVMe drive sled LEDs, bi-directional SFP+ fiber packet bus, live NOC load waveform,
+ * and dual counter-rotating cooling turbines.
  */
 @Composable
 fun ServerMachineRackVisualizer(
@@ -136,16 +139,25 @@ fun ServerMachineRackVisualizer(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isOnline) 1600 else 6500, easing = LinearEasing),
+            animation = tween(durationMillis = if (isOnline) 1350 else 6500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "fan_rotation"
+    )
+    val counterFanRotation by transition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isOnline) 2200 else 9000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "counter_fan_rotation"
     )
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "telemetry_phase"
@@ -154,13 +166,13 @@ fun ServerMachineRackVisualizer(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "packet_flow"
     )
 
-    val height = if (compact) 74.dp else 112.dp
+    val height = if (compact) 86.dp else 142.dp
     val bladeCount = if (compact) 3 else 4
 
     Box(
@@ -170,125 +182,236 @@ fun ServerMachineRackVisualizer(
             .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF070E1F), Color(0xFF0D1B36), Color(0xFF141132))
+                    listOf(Color(0xFF040916), Color(0xFF0A142B), Color(0xFF10122E))
                 )
             )
-            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.30f), RoundedCornerShape(16.dp))
-            .padding(10.dp)
+            .border(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.36f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Left: Server rack chassis with blinking blade LEDs & packet lines
-            Canvas(
+            // Left: Steel rack chassis + NVMe sled blades + NOC waveform
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize()
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val bladeGap = 5.dp.toPx()
-                val bladeHeight = ((size.height - bladeGap * (bladeCount - 1)) / bladeCount).coerceAtLeast(8f)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    val railW = 7.dp.toPx()
+                    val innerLeft = railW + 4.dp.toPx()
+                    val innerRight = size.width - railW - 4.dp.toPx()
+                    val innerWidth = (innerRight - innerLeft).coerceAtLeast(60f)
 
-                for (row in 0 until bladeCount) {
-                    val top = row * (bladeHeight + bladeGap)
-                    // Blade frame
+                    // Left & Right metallic 19-inch rack rails with mounting bolts
                     drawRoundRect(
-                        color = Color(0xFF10203D),
-                        topLeft = Offset(0f, top),
-                        size = Size(size.width, bladeHeight),
-                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                        color = Color(0xFF172542),
+                        topLeft = Offset(0f, 0f),
+                        size = Size(railW, size.height),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                     )
                     drawRoundRect(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.22f),
-                        topLeft = Offset(0f, top),
-                        size = Size(size.width, bladeHeight),
-                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
-                        style = Stroke(width = 1.dp.toPx())
+                        color = Color(0xFF172542),
+                        topLeft = Offset(size.width - railW, 0f),
+                        size = Size(railW, size.height),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                     )
 
-                    val centerY = top + bladeHeight / 2f
-                    // Left drive bay ventilation slots
-                    for (slot in 0 until 4) {
-                        val slotX = 8.dp.toPx() + slot * 7.dp.toPx()
+                    val bladeGap = 4.dp.toPx()
+                    val bladeHeight = ((size.height - bladeGap * (bladeCount - 1)) / bladeCount).coerceAtLeast(10f)
+
+                    for (row in 0 until bladeCount) {
+                        val top = row * (bladeHeight + bladeGap)
+                        val centerY = top + bladeHeight / 2f
+
+                        // Rack bolts on left & right rails
+                        drawCircle(
+                            color = Color(0xFF64748B),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(railW / 2f, centerY)
+                        )
+                        drawCircle(
+                            color = Color(0xFF64748B),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(size.width - railW / 2f, centerY)
+                        )
+
+                        // Server blade faceplate
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFF122344), Color(0xFF0C172E))
+                            ),
+                            topLeft = Offset(innerLeft, top),
+                            size = Size(innerWidth, bladeHeight),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF38BDF8).copy(alpha = 0.24f),
+                            topLeft = Offset(innerLeft, top),
+                            size = Size(innerWidth, bladeHeight),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            style = Stroke(width = 0.9.dp.toPx())
+                        )
+
+                        // 5 NVMe hot-swap drive bays with active I/O micro-LEDs
+                        val bayStartX = innerLeft + 5.dp.toPx()
+                        val bayW = 7.dp.toPx()
+                        val bayGap = 2.5.dp.toPx()
+                        for (bay in 0 until 5) {
+                            val bx = bayStartX + bay * (bayW + bayGap)
+                            drawRoundRect(
+                                color = Color(0xFF060E1F),
+                                topLeft = Offset(bx, top + 3.dp.toPx()),
+                                size = Size(bayW, (bladeHeight - 6.dp.toPx()).coerceAtLeast(4f)),
+                                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                            )
+                            val bayActive = isOnline && sin((phase * 3.1f + row * 1.9f + bay * 2.4f).toDouble()) > 0.05
+                            drawCircle(
+                                color = if (bayActive) Color(0xFF38BDF8) else Color(0xFF1E3A5F),
+                                radius = 1.2.dp.toPx(),
+                                center = Offset(bx + bayW / 2f, top + 5.dp.toPx())
+                            )
+                        }
+
+                        // Bi-directional fiber TX / RX trace across blade center
+                        val busStartX = bayStartX + 5 * (bayW + bayGap) + 5.dp.toPx()
+                        val ledZoneW = 36.dp.toPx()
+                        val busEndX = (innerRight - ledZoneW).coerceAtLeast(busStartX + 16f)
+                        val busLen = (busEndX - busStartX).coerceAtLeast(10f)
+
+                        val txY = centerY - 2.dp.toPx()
+                        val rxY = centerY + 2.dp.toPx()
+
                         drawLine(
-                            color = Color(0xFF475569).copy(alpha = 0.65f),
-                            start = Offset(slotX, top + 4.dp.toPx()),
-                            end = Offset(slotX, top + bladeHeight - 4.dp.toPx()),
-                            strokeWidth = 2.dp.toPx()
+                            color = Color(0xFF1E3A5F).copy(alpha = 0.7f),
+                            start = Offset(busStartX, txY),
+                            end = Offset(busEndX, txY),
+                            strokeWidth = 1.4.dp.toPx()
                         )
-                    }
+                        drawLine(
+                            color = Color(0xFF1E3A5F).copy(alpha = 0.7f),
+                            start = Offset(busStartX, rxY),
+                            end = Offset(busEndX, rxY),
+                            strokeWidth = 1.4.dp.toPx()
+                        )
 
-                    // Animated TX/RX data bar along blade
-                    val trackStartX = 42.dp.toPx()
-                    val trackWidth = (size.width - trackStartX - 54.dp.toPx()).coerceAtLeast(24f)
-                    drawLine(
-                        color = Color(0xFF1E3A5F),
-                        start = Offset(trackStartX, centerY),
-                        end = Offset(trackStartX + trackWidth, centerY),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                    if (isOnline) {
-                        val localFlow = (packetFlow + row * 0.27f) % 1f
-                        val packetX = trackStartX + trackWidth * localFlow
-                        val pulseColor = when (row % 3) {
-                            0 -> Color(0xFFFF6C2C)
-                            1 -> Color(0xFF38BDF8)
-                            else -> Color(0xFFA855F7)
-                        }
-                        drawCircle(
-                            color = pulseColor.copy(alpha = 0.35f),
-                            radius = 5.dp.toPx(),
-                            center = Offset(packetX, centerY)
-                        )
-                        drawCircle(
-                            color = pulseColor,
-                            radius = 2.4.dp.toPx(),
-                            center = Offset(packetX, centerY)
-                        )
-                    }
+                        if (isOnline) {
+                            val txFlow = (packetFlow + row * 0.23f) % 1f
+                            val rxFlow = 1f - ((packetFlow + row * 0.41f) % 1f)
+                            val txX = busStartX + busLen * txFlow
+                            val rxX = busStartX + busLen * rxFlow
 
-                    // Blinking status LEDs on right side of blade
-                    val ledStartX = size.width - 42.dp.toPx()
-                    for (led in 0 until 3) {
-                        val wave = sin((phase * 2.2f + row * 1.1f + led * 1.7f).toDouble()).toFloat()
-                        val active = isOnline && wave > -0.15f
-                        val ledColor = when (led) {
-                            0 -> if (isOnline) colors.onlineGreen else StatusOffline
-                            1 -> Color(0xFF38BDF8)
-                            else -> colors.accentStart
+                            val txColor = if (row % 2 == 0) colors.accentStart else Color(0xFF38BDF8)
+                            val rxColor = Color(0xFF22C55E)
+
+                            drawCircle(txColor.copy(alpha = 0.35f), 4.dp.toPx(), Offset(txX, txY))
+                            drawCircle(txColor, 1.9.dp.toPx(), Offset(txX, txY))
+
+                            drawCircle(rxColor.copy(alpha = 0.32f), 3.8.dp.toPx(), Offset(rxX, rxY))
+                            drawCircle(rxColor, 1.7.dp.toPx(), Offset(rxX, rxY))
                         }
-                        drawCircle(
-                            color = if (active) ledColor else ledColor.copy(alpha = 0.22f),
-                            radius = 2.6.dp.toPx(),
-                            center = Offset(ledStartX + led * 11.dp.toPx(), centerY)
+
+                        // Right-hand BMC / PWR / NET status LED triad
+                        val ledStartX = busEndX + 8.dp.toPx()
+                        for (led in 0 until 3) {
+                            val wave = sin((phase * 2.4f + row * 1.2f + led * 1.9f).toDouble()).toFloat()
+                            val active = if (led == 0) isOnline else (isOnline && wave > -0.2f)
+                            val ledColor = when (led) {
+                                0 -> if (isOnline) colors.onlineGreen else StatusOffline
+                                1 -> Color(0xFF38BDF8)
+                                else -> colors.accentStart
+                            }
+                            drawCircle(
+                                color = if (active) ledColor else ledColor.copy(alpha = 0.2f),
+                                radius = 2.2.dp.toPx(),
+                                center = Offset(ledStartX + led * 9.dp.toPx(), centerY)
+                            )
+                        }
+                    }
+                }
+
+                if (!compact) {
+                    // Bottom live CPU/Net telemetry wave strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF060E1F))
+                            .border(0.8.dp, Color(0xFF1E3A5F), RoundedCornerShape(7.dp))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (isOnline) "RAID-10 • IO" else "OFFLINE",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isOnline) Color(0xFF38BDF8) else StatusOffline
+                        )
+                        Canvas(modifier = Modifier.weight(1f).height(14.dp)) {
+                            val path = Path()
+                            val points = 24
+                            for (i in 0..points) {
+                                val frac = i / points.toFloat()
+                                val x = frac * size.width
+                                val amp = if (isOnline) {
+                                    (sin((phase * 2f + frac * 11f).toDouble()) * 0.35 +
+                                        cos((phase * 1.4f + frac * 6f).toDouble()) * 0.25 + 0.5).toFloat()
+                                } else 0.85f
+                                val y = size.height * amp.coerceIn(0.12f, 0.88f)
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(
+                                path = path,
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color(0xFF22C55E), Color(0xFF38BDF8), colors.accentStart)
+                                ),
+                                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        Text(
+                            text = if (isOnline) "99.98%" else "0%",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isOnline) colors.onlineGreen else StatusOffline
                         )
                     }
                 }
             }
 
-            // Right: Rotating turbine cooling fan + live load bars
+            // Right: Dual-ring counter-rotating turbine cooling fan + thermal telemetry
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
-                modifier = Modifier.width(if (compact) 58.dp else 72.dp)
+                modifier = Modifier.width(if (compact) 64.dp else 78.dp)
             ) {
-                Canvas(modifier = Modifier.size(if (compact) 42.dp else 54.dp)) {
+                Canvas(modifier = Modifier.size(if (compact) 46.dp else 66.dp)) {
                     val radius = size.minDimension / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
 
+                    // Outer dark shroud + mounting screws
                     drawCircle(
-                        color = Color(0xFF0A1428),
+                        color = Color(0xFF070F22),
                         radius = radius,
                         center = center
                     )
                     drawCircle(
                         brush = Brush.sweepGradient(
                             listOf(
-                                colors.accentStart.copy(alpha = 0.7f),
-                                Color(0xFF38BDF8).copy(alpha = 0.7f),
-                                Color(0xFFA855F7).copy(alpha = 0.7f),
-                                colors.accentStart.copy(alpha = 0.7f)
+                                colors.accentStart.copy(alpha = 0.8f),
+                                Color(0xFF38BDF8).copy(alpha = 0.8f),
+                                Color(0xFFA855F7).copy(alpha = 0.8f),
+                                colors.accentStart.copy(alpha = 0.8f)
                             )
                         ),
                         radius = radius - 1.5.dp.toPx(),
@@ -296,35 +419,71 @@ fun ServerMachineRackVisualizer(
                         style = Stroke(width = 2.dp.toPx())
                     )
 
-                    // Spinning turbine blades
+                    // Inner shroud ring
+                    drawCircle(
+                        color = Color(0xFF1E3A5F),
+                        radius = radius * 0.56f,
+                        center = center,
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+
+                    // Outer fast turbine blades
                     rotate(degrees = fanRotation, pivot = center) {
-                        for (b in 0 until 6) {
-                            val angle = b * 60.0 * PI / 180.0
+                        for (b in 0 until 7) {
+                            val angle = b * (360.0 / 7.0) * PI / 180.0
+                            val start = Offset(
+                                center.x + (radius * 0.28f) * cos(angle).toFloat(),
+                                center.y + (radius * 0.28f) * sin(angle).toFloat()
+                            )
                             val end = Offset(
-                                center.x + (radius * 0.74f) * cos(angle).toFloat(),
-                                center.y + (radius * 0.74f) * sin(angle).toFloat()
+                                center.x + (radius * 0.79f) * cos(angle).toFloat(),
+                                center.y + (radius * 0.79f) * sin(angle).toFloat()
                             )
                             drawLine(
-                                color = Color(0xFF7DD3FC).copy(alpha = 0.85f),
+                                color = Color(0xFF7DD3FC).copy(alpha = 0.9f),
+                                start = start,
+                                end = end,
+                                strokeWidth = 2.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
+                    // Counter-rotating inner stabilizer vanes
+                    rotate(degrees = counterFanRotation, pivot = center) {
+                        for (b in 0 until 4) {
+                            val angle = b * 90.0 * PI / 180.0
+                            val end = Offset(
+                                center.x + (radius * 0.50f) * cos(angle).toFloat(),
+                                center.y + (radius * 0.50f) * sin(angle).toFloat()
+                            )
+                            drawLine(
+                                color = colors.accentStart.copy(alpha = 0.78f),
                                 start = center,
                                 end = end,
-                                strokeWidth = 3.dp.toPx()
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round
                             )
                         }
                     }
 
                     drawCircle(
+                        color = Color(0xFF0F1933),
+                        radius = radius * 0.24f,
+                        center = center
+                    )
+                    drawCircle(
                         color = colors.accentMid,
-                        radius = radius * 0.22f,
+                        radius = radius * 0.14f,
                         center = center
                     )
                 }
 
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = if (isOnline) "NODE OK" else "STANDBY",
+                    text = if (isOnline) "38°C • OK" else "STANDBY",
                     fontFamily = MonoFontFamily,
-                    fontSize = 9.sp,
+                    fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isOnline) colors.onlineGreen else StatusOffline
                 )

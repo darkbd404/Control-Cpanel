@@ -76,6 +76,7 @@ data class UserSettings(
     val domStorageEnabled: Boolean = true,
     val desktopModeEnabled: Boolean = false,
     val blockPopupsEnabled: Boolean = true,
+    val adBlockEnabled: Boolean = true,
     val httpsOnlyEnabled: Boolean = false,
     val safeBrowsingEnabled: Boolean = true,
     val autoReloadEnabled: Boolean = true,

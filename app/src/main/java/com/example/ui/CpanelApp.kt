@@ -323,9 +323,23 @@ private fun CpanelMainShell(
 
             if (colors.isDark && !isWebViewRoute) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Subtle Data Center rack blueprint grid lines
+                    val gridStep = 44.dp.toPx()
+                    val gridColor = Color(0xFF38BDF8).copy(alpha = 0.045f)
+                    var x = 0f
+                    while (x <= size.width) {
+                        drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                        x += gridStep
+                    }
+                    var y = 0f
+                    while (y <= size.height) {
+                        drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                        y += gridStep
+                    }
+
                     drawCircle(
                         brush = Brush.radialGradient(
-                            listOf(BannerIndigo.copy(alpha = 0.14f), Color.Transparent),
+                            listOf(BannerIndigo.copy(alpha = 0.16f), Color.Transparent),
                             center = Offset(size.width * 0.9f, size.height * 0.08f),
                             radius = size.minDimension * 0.65f
                         ),
@@ -334,7 +348,7 @@ private fun CpanelMainShell(
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            listOf(BannerPurple.copy(alpha = 0.10f), Color.Transparent),
+                            listOf(BannerPurple.copy(alpha = 0.11f), Color.Transparent),
                             center = Offset(size.width * 0.08f, size.height * 0.85f),
                             radius = size.minDimension * 0.6f
                         ),
@@ -616,6 +630,7 @@ private fun CpanelMainShell(
                                     initialUrl = session.url,
                                     appId = session.appId,
                                     settings = settings,
+                                    savedApps = apps,
                                     onClose = { navController.popBackStack() },
                                     onEditApp = { id -> navController.navigate(CpanelRoutes.editApp(id)) },
                                     onQuickSaveUrl = { title, url ->
@@ -722,6 +737,7 @@ private fun CpanelMainShell(
                                     onDomStorageChange = viewModel::setDomStorageEnabled,
                                     onDesktopModeChange = viewModel::setDesktopModeEnabled,
                                     onBlockPopupsChange = viewModel::setBlockPopupsEnabled,
+                                    onAdBlockChange = viewModel::setAdBlockEnabled,
                                     onHttpsOnlyChange = viewModel::setHttpsOnlyEnabled,
                                     onSafeBrowsingChange = viewModel::setSafeBrowsingEnabled,
                                     onAutoReloadChange = viewModel::setAutoReloadEnabled,

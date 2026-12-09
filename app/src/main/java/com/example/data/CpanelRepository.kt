@@ -486,6 +486,7 @@ class CpanelRepository(context: Context) {
                 put("domStorageEnabled", settings.domStorageEnabled)
                 put("desktopModeEnabled", settings.desktopModeEnabled)
                 put("blockPopupsEnabled", settings.blockPopupsEnabled)
+                put("adBlockEnabled", settings.adBlockEnabled)
                 put("httpsOnlyEnabled", settings.httpsOnlyEnabled)
                 put("safeBrowsingEnabled", settings.safeBrowsingEnabled)
                 put("autoReloadEnabled", settings.autoReloadEnabled)
@@ -579,6 +580,7 @@ class CpanelRepository(context: Context) {
                         domStorageEnabled = sObj.optBoolean("domStorageEnabled", cur.domStorageEnabled),
                         desktopModeEnabled = sObj.optBoolean("desktopModeEnabled", cur.desktopModeEnabled),
                         blockPopupsEnabled = sObj.optBoolean("blockPopupsEnabled", cur.blockPopupsEnabled),
+                        adBlockEnabled = sObj.optBoolean("adBlockEnabled", cur.adBlockEnabled),
                         httpsOnlyEnabled = sObj.optBoolean("httpsOnlyEnabled", cur.httpsOnlyEnabled),
                         safeBrowsingEnabled = sObj.optBoolean("safeBrowsingEnabled", cur.safeBrowsingEnabled),
                         autoReloadEnabled = sObj.optBoolean("autoReloadEnabled", cur.autoReloadEnabled),

@@ -6,14 +6,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.example.data.model.AccentPreset
 
-// Deep Navy / Midnight Palette (inspired by the Cpanel reference mockup)
-val NavyAbyss = Color(0xFF06091A)
-val NavyBase = Color(0xFF0A0F24)
-val NavySurface = Color(0xFF101731)
-val NavyCard = Color(0xFF131C3B)
-val NavyCardElevated = Color(0xFF19244A)
-val NavyBorder = Color(0xFF253261)
-val NavyBorderSubtle = Color(0xFF1C274E)
+// Deep Data Center Server Rack Palette
+val NavyAbyss = Color(0xFF040814)
+val NavyBase = Color(0xFF080E20)
+val NavySurface = Color(0xFF0C152B)
+val NavyCard = Color(0xFF0F1933)
+val NavyCardElevated = Color(0xFF152345)
+val NavyBorder = Color(0xFF233663)
+val NavyBorderSubtle = Color(0xFF19274C)
 
 // Light Theme Counterpart (when Dark Mode toggle is turned off)
 val LightCanvas = Color(0xFFF3F6FC)

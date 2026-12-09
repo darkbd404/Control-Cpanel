@@ -556,6 +556,7 @@ class CpanelViewModel(
     fun setDomStorageEnabled(enabled: Boolean) = updateSetting { it.copy(domStorageEnabled = enabled) }
     fun setDesktopModeEnabled(enabled: Boolean) = updateSetting { it.copy(desktopModeEnabled = enabled) }
     fun setBlockPopupsEnabled(enabled: Boolean) = updateSetting { it.copy(blockPopupsEnabled = enabled) }
+    fun setAdBlockEnabled(enabled: Boolean) = updateSetting { it.copy(adBlockEnabled = enabled) }
     fun setHttpsOnlyEnabled(enabled: Boolean) = updateSetting { it.copy(httpsOnlyEnabled = enabled) }
     fun setSafeBrowsingEnabled(enabled: Boolean) = updateSetting { it.copy(safeBrowsingEnabled = enabled) }
     fun setAutoReloadEnabled(enabled: Boolean) = updateSetting { it.copy(autoReloadEnabled = enabled) }

@@ -108,6 +108,7 @@ fun SettingsScreen(
     onDomStorageChange: (Boolean) -> Unit,
     onDesktopModeChange: (Boolean) -> Unit,
     onBlockPopupsChange: (Boolean) -> Unit,
+    onAdBlockChange: (Boolean) -> Unit = {},
     onHttpsOnlyChange: (Boolean) -> Unit,
     onSafeBrowsingChange: (Boolean) -> Unit,
     onAutoReloadChange: (Boolean) -> Unit,
@@ -306,9 +307,17 @@ fun SettingsScreen(
                             HorizontalDivider(color = colors.subtleBorder)
                             SettingsToggleRow(
                                 title = "Block Unrequested Popups",
-                                subtitle = "Keep user-tapped links inside Cpanel",
+                                subtitle = "Allow login popups while blocking ad popups",
                                 checked = settings.blockPopupsEnabled,
                                 onCheckedChange = onBlockPopupsChange
+                            )
+                            HorizontalDivider(color = colors.subtleBorder)
+                            SettingsToggleRow(
+                                title = "Built-in Ad Blocker",
+                                subtitle = "Block ad networks, banners, and ad trackers",
+                                checked = settings.adBlockEnabled,
+                                onCheckedChange = onAdBlockChange,
+                                testTag = "settings_ad_block_switch"
                             )
                             HorizontalDivider(color = colors.subtleBorder)
                             SettingsToggleRow(

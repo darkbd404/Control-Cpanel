@@ -12,6 +12,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
@@ -137,6 +139,7 @@ data class UserSettingsEntity(
     val domStorageEnabled: Boolean = true,
     val desktopModeEnabled: Boolean = false,
     val blockPopupsEnabled: Boolean = true,
+    val adBlockEnabled: Boolean = true,
     val httpsOnlyEnabled: Boolean = false,
     val safeBrowsingEnabled: Boolean = true,
     val autoReloadEnabled: Boolean = true,
@@ -156,6 +159,7 @@ data class UserSettingsEntity(
         domStorageEnabled = domStorageEnabled,
         desktopModeEnabled = desktopModeEnabled,
         blockPopupsEnabled = blockPopupsEnabled,
+        adBlockEnabled = adBlockEnabled,
         httpsOnlyEnabled = httpsOnlyEnabled,
         safeBrowsingEnabled = safeBrowsingEnabled,
         autoReloadEnabled = autoReloadEnabled,
@@ -254,7 +258,7 @@ interface UserSettingsDao {
         ManagedAppEntity::class,
         UserSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CpanelDatabase : RoomDatabase() {
@@ -267,13 +271,22 @@ abstract class CpanelDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: CpanelDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_settings ADD COLUMN adBlockEnabled INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): CpanelDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     CpanelDatabase::class.java,
                     "cpanel_workspace.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
