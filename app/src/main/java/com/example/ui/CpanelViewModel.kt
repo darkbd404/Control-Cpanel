@@ -46,7 +46,6 @@ class CpanelViewModel(
     val userDisplayName: String?,
     val userEmail: String?,
     val userPhotoUrl: String?,
-    val userPhoneNumber: String?,
     private val repository: CpanelRepository,
     private val appContext: Context
 ) : ViewModel() {
@@ -123,8 +122,7 @@ class CpanelViewModel(
             _isRefreshing.value = true
             val result = repository.ensureWorkspaceInitialized(
                 displayName = userDisplayName?.takeIf { it.isNotBlank() }
-                    ?: userEmail?.substringBefore('@')
-                    ?: userPhoneNumber,
+                    ?: userEmail?.substringBefore('@'),
                 email = userEmail,
                 photoUrl = userPhotoUrl
             )
@@ -140,8 +138,7 @@ class CpanelViewModel(
             _isRefreshing.value = true
             val res = repository.ensureWorkspaceInitialized(
                 displayName = userDisplayName?.takeIf { it.isNotBlank() }
-                    ?: userEmail?.substringBefore('@')
-                    ?: userPhoneNumber,
+                    ?: userEmail?.substringBefore('@'),
                 email = userEmail,
                 photoUrl = userPhotoUrl
             )

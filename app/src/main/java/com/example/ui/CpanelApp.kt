@@ -82,6 +82,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.credentials.CredentialManager
+import com.example.auth.attemptAutoSignIn
 import com.example.auth.performUnifiedSignOut
 import com.example.data.CpanelRepository
 import com.example.data.model.AccentPreset
@@ -167,9 +168,27 @@ private val primaryTabs = listOf(
 fun CpanelRootApp() {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val rootScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
     var splashDone by remember { mutableStateOf(false) }
+    var holdAuthTransition by remember { mutableStateOf(false) }
+    var pendingDisplayName by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    currentUser = Firebase.auth.currentUser
+                },
+                onUnauthenticated = { },
+                scope = rootScope
+            )
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -183,7 +202,7 @@ fun CpanelRootApp() {
 
     val stage = when {
         !splashDone -> RootStage.SPLASH
-        currentUser == null -> RootStage.AUTH
+        currentUser == null || holdAuthTransition -> RootStage.AUTH
         else -> RootStage.MAIN
     }
 
@@ -201,17 +220,26 @@ fun CpanelRootApp() {
             RootStage.AUTH -> {
                 CpanelTheme(darkTheme = true, accentPreset = AccentPreset.ORANGE) {
                     AuthScreen(
+                        onAuthStarted = { preferredName ->
+                            pendingDisplayName = preferredName
+                            holdAuthTransition = true
+                        },
                         onAuthSuccess = {
                             currentUser = Firebase.auth.currentUser
+                            holdAuthTransition = false
+                        },
+                        onAuthAborted = {
+                            pendingDisplayName = null
+                            holdAuthTransition = false
                         }
                     )
                 }
             }
             RootStage.MAIN -> {
                 val user = currentUser
-                val rootScope = rememberCoroutineScope()
-                val credentialManager = remember(context) { CredentialManager.create(context) }
                 if (user != null) {
+                    val effectiveDisplayName = pendingDisplayName?.takeIf { it.isNotBlank() }
+                        ?: user.displayName?.takeIf { it.isNotBlank() }
                     androidx.compose.runtime.key(user.uid) {
                         val vm: CpanelViewModel = viewModel(
                             key = user.uid,
@@ -219,10 +247,9 @@ fun CpanelRootApp() {
                                 initializer {
                                     CpanelViewModel(
                                         userId = user.uid,
-                                        userDisplayName = user.displayName,
+                                        userDisplayName = effectiveDisplayName,
                                         userEmail = user.email,
                                         userPhotoUrl = user.photoUrl?.toString(),
-                                        userPhoneNumber = user.phoneNumber,
                                         repository = CpanelRepository(appContext),
                                         appContext = appContext
                                     )
@@ -231,11 +258,12 @@ fun CpanelRootApp() {
                         )
                         CpanelMainShell(
                             viewModel = vm,
-                            userDisplayName = user.displayName,
+                            userDisplayName = effectiveDisplayName,
                             userEmail = user.email,
-                            userPhoneNumber = user.phoneNumber,
                             onSignOut = {
                                 performUnifiedSignOut(credentialManager, rootScope) {
+                                    pendingDisplayName = null
+                                    holdAuthTransition = false
                                     currentUser = null
                                 }
                             }
@@ -252,7 +280,6 @@ private fun CpanelMainShell(
     viewModel: CpanelViewModel,
     userDisplayName: String?,
     userEmail: String?,
-    userPhoneNumber: String?,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -446,8 +473,7 @@ private fun CpanelMainShell(
                                     isOnline = isOnline,
                                     isRefreshing = isRefreshing,
                                     userDisplayName = userDisplayName,
-                                    userAccountLabel = userEmail?.takeIf { it.isNotBlank() }
-                                        ?: userPhoneNumber,
+                                    userAccountLabel = userEmail,
                                     onRefresh = viewModel::refreshWorkspace,
                                     onOpenUrl = ::openInWebView,
                                     onOpenAppDetails = { appId -> navController.navigate(CpanelRoutes.appDetails(appId)) },
@@ -708,8 +734,7 @@ private fun CpanelMainShell(
                             composable(CpanelRoutes.SETTINGS) {
                                 SettingsScreen(
                                     settings = settings,
-                                    userAccountLabel = userEmail?.takeIf { it.isNotBlank() }
-                                        ?: userPhoneNumber,
+                                    userAccountLabel = userEmail,
                                     onDarkModeChange = viewModel::setDarkMode,
                                     onAccentPresetChange = viewModel::setAccentPreset,
                                     onLayoutModeChange = viewModel::setLayoutMode,

@@ -155,14 +155,16 @@ class CpanelRepository(private val db: FirebaseFirestore) {
             } else {
                 val profile = profileSnap.toObject(UserProfile::class.java)
                 val wasSeeded = profile?.seeded == true
-                if (!wasSeeded) {
-                    batch.update(
-                        profileRef,
-                        mapOf(
-                            "seeded" to true,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                val nameChanged = safeName != null && profile?.displayName != safeName
+                if (!wasSeeded || nameChanged) {
+                    val updates = buildMap<String, Any> {
+                        if (safeName != null) put("displayName", safeName)
+                        if (safeEmail != null) put("email", safeEmail)
+                        if (safePhoto != null) put("photoUrl", safePhoto)
+                        if (!wasSeeded) put("seeded", true)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    batch.update(profileRef, updates)
                     needsCommit = true
                 }
                 wasSeeded

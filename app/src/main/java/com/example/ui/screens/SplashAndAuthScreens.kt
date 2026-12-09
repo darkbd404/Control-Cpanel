@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -18,7 +17,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,16 +37,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -58,11 +52,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,19 +73,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.PhoneFormatResult
-import com.example.auth.PhoneNumberFormatter
-import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
-import com.example.auth.sendPhoneOtp
-import com.example.auth.supportedCountryDialCodes
-import com.example.auth.verifyOtpCode
 import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CpanelBrandLogo
 import com.example.ui.components.CpanelCard
@@ -104,7 +89,6 @@ import com.example.ui.theme.BannerIndigo
 import com.example.ui.theme.BannerPurple
 import com.example.ui.theme.LocalCpanelColors
 import com.example.ui.theme.MonoFontFamily
-import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 
 @Composable
@@ -283,12 +267,13 @@ fun SplashScreen(
     }
 }
 
-private enum class AuthMethodTab { GMAIL, MOBILE }
 private enum class AuthFlowMode { SIGN_UP, LOG_IN }
 
 @Composable
 fun AuthScreen(
+    onAuthStarted: (preferredDisplayName: String?) -> Unit = {},
     onAuthSuccess: () -> Unit,
+    onAuthAborted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
@@ -296,49 +281,14 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var activeMethod by remember { mutableStateOf(AuthMethodTab.GMAIL) }
     var flowMode by remember { mutableStateOf(AuthFlowMode.SIGN_UP) }
-
-    // Gmail fields
-    var gmailNameInput by remember { mutableStateOf("") }
-    var gmailInput by remember { mutableStateOf("") }
-
-    // Mobile OTP fields
-    var selectedDialCode by remember { mutableStateOf("+880") }
-    var phoneNameInput by remember { mutableStateOf("") }
-    var phoneInput by remember { mutableStateOf("") }
-    var otpInput by remember { mutableStateOf("") }
-
-    var sentPhoneE164 by remember { mutableStateOf<String?>(null) }
-    var verificationId by remember { mutableStateOf<String?>(null) }
-    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
-    var resendSecondsLeft by remember { mutableIntStateOf(0) }
+    var fullNameInput by remember { mutableStateOf("") }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        visible = true
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
-    }
-
-    LaunchedEffect(resendSecondsLeft) {
-        if (resendSecondsLeft > 0) {
-            delay(1000L)
-            resendSecondsLeft -= 1
-        }
-    }
-
-    val previewFormatted = remember(selectedDialCode, phoneInput) {
-        PhoneNumberFormatter.normalizeAndValidate(selectedDialCode, phoneInput)
-    }
+    LaunchedEffect(Unit) { visible = true }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = colors.textPrimary,
@@ -352,24 +302,20 @@ fun AuthScreen(
         unfocusedLabelColor = colors.textSecondary
     )
 
-    fun triggerGmailSignUp() {
-        val cleanName = gmailNameInput.trim()
-        val cleanEmail = gmailInput.trim()
-        if (cleanName.isEmpty()) {
-            errorMessage = "Please enter your name for Gmail sign-up."
+    fun launchGmailAuth(requireName: Boolean) {
+        val cleanName = fullNameInput.trim()
+        if (requireName && cleanName.isEmpty()) {
+            errorMessage = "Please enter your name before signing up with Gmail."
             return
         }
-        if (cleanEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            errorMessage = "Please enter a valid Gmail address (e.g. name@gmail.com)."
-            return
-        }
+        val preferredName = if (requireName) cleanName else null
         errorMessage = null
         isLoading = true
+        onAuthStarted(preferredName)
         onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
-            preferredDisplayName = cleanName,
-            expectedEmailHint = cleanEmail,
+            preferredDisplayName = preferredName,
             onAuthSuccess = {
                 isLoading = false
                 onAuthSuccess()
@@ -377,77 +323,13 @@ fun AuthScreen(
             onAuthError = { msg ->
                 isLoading = false
                 errorMessage = msg
+                onAuthAborted()
             },
             scope = scope,
-            onAuthCancelled = {
+            onAuthCancelled = { reason ->
                 isLoading = false
-            }
-        )
-    }
-
-    fun triggerGmailLogin() {
-        errorMessage = null
-        isLoading = true
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            preferredDisplayName = null,
-            expectedEmailHint = null,
-            onAuthSuccess = {
-                isLoading = false
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isLoading = false
-                errorMessage = msg
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isLoading = false
-            }
-        )
-    }
-
-    fun triggerSendOtp(useResendToken: Boolean) {
-        if (!useResendToken && flowMode == AuthFlowMode.SIGN_UP && phoneNameInput.trim().isEmpty()) {
-            errorMessage = "Please enter your name to sign up with your mobile number."
-            return
-        }
-        val targetE164 = if (useResendToken && sentPhoneE164 != null) {
-            sentPhoneE164!!
-        } else {
-            when (val res = PhoneNumberFormatter.normalizeAndValidate(selectedDialCode, phoneInput)) {
-                is PhoneFormatResult.Invalid -> {
-                    errorMessage = res.reason
-                    return
-                }
-                is PhoneFormatResult.Valid -> res.e164Phone
-            }
-        }
-
-        errorMessage = null
-        isLoading = true
-        sendPhoneOtp(
-            context = context,
-            e164Phone = targetE164,
-            displayName = if (flowMode == AuthFlowMode.SIGN_UP) phoneNameInput else null,
-            resendToken = if (useResendToken) resendToken else null,
-            scope = scope,
-            onCodeSent = { vId, token ->
-                isLoading = false
-                sentPhoneE164 = targetE164
-                verificationId = vId
-                resendToken = token
-                resendSecondsLeft = 60
-                otpInput = ""
-            },
-            onAutoSignedIn = {
-                isLoading = false
-                onAuthSuccess()
-            },
-            onError = { msg ->
-                isLoading = false
-                errorMessage = msg
+                errorMessage = reason
+                onAuthAborted()
             }
         )
     }
@@ -514,13 +396,13 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
 
                 // Animated Server Rack GIF Showcase
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(142.dp)
+                        .height(152.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.42f), RoundedCornerShape(22.dp))
                 ) {
@@ -567,7 +449,7 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
 
                 CpanelCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -581,7 +463,7 @@ fun AuthScreen(
                             style = MaterialTheme.typography.headlineSmall,
                             color = colors.textPrimary
                         )
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = stringResource(R.string.auth_welcome_desc),
                             style = MaterialTheme.typography.bodySmall,
@@ -590,50 +472,7 @@ fun AuthScreen(
 
                         Spacer(Modifier.height(14.dp))
 
-                        // 2 Sign-up / Login Method Selector Tabs: Gmail vs Mobile
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.inputBg)
-                                .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            AuthMethodTabButton(
-                                label = stringResource(R.string.auth_tab_gmail),
-                                icon = Icons.Filled.Email,
-                                selected = activeMethod == AuthMethodTab.GMAIL,
-                                onClick = {
-                                    if (!isLoading) {
-                                        activeMethod = AuthMethodTab.GMAIL
-                                        verificationId = null
-                                        errorMessage = null
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("auth_tab_gmail")
-                            )
-                            AuthMethodTabButton(
-                                label = stringResource(R.string.auth_tab_mobile),
-                                icon = Icons.Filled.Phone,
-                                selected = activeMethod == AuthMethodTab.MOBILE,
-                                onClick = {
-                                    if (!isLoading) {
-                                        activeMethod = AuthMethodTab.MOBILE
-                                        errorMessage = null
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("auth_tab_mobile")
-                            )
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-
-                        // Sign Up vs Log In Mode Pills
+                        // Sign Up vs Log In Toggle
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -645,7 +484,6 @@ fun AuthScreen(
                                 onClick = {
                                     if (!isLoading) {
                                         flowMode = AuthFlowMode.SIGN_UP
-                                        verificationId = null
                                         errorMessage = null
                                     }
                                 },
@@ -660,7 +498,6 @@ fun AuthScreen(
                                 onClick = {
                                     if (!isLoading) {
                                         flowMode = AuthFlowMode.LOG_IN
-                                        verificationId = null
                                         errorMessage = null
                                     }
                                 },
@@ -670,400 +507,97 @@ fun AuthScreen(
                             )
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
 
-                        if (activeMethod == AuthMethodTab.GMAIL) {
-                            // OPTION 1: GMAIL SIGN-UP (Name + Gmail -> Verified) / LOGIN (Gmail Only)
-                            if (flowMode == AuthFlowMode.SIGN_UP) {
-                                OutlinedTextField(
-                                    value = gmailNameInput,
-                                    onValueChange = {
-                                        gmailNameInput = it
-                                        errorMessage = null
-                                    },
-                                    label = { Text(stringResource(R.string.auth_name_label)) },
-                                    placeholder = { Text("e.g. Abdus Salam", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("gmail_name_input")
-                                )
+                        if (flowMode == AuthFlowMode.SIGN_UP) {
+                            OutlinedTextField(
+                                value = fullNameInput,
+                                onValueChange = {
+                                    fullNameInput = it
+                                    errorMessage = null
+                                },
+                                label = { Text(stringResource(R.string.auth_name_label)) },
+                                placeholder = { Text("e.g. Abdus Salam", color = colors.textMuted) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("gmail_name_input")
+                            )
 
-                                Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(10.dp))
 
-                                OutlinedTextField(
-                                    value = gmailInput,
-                                    onValueChange = {
-                                        gmailInput = it
-                                        errorMessage = null
-                                    },
-                                    label = { Text(stringResource(R.string.auth_gmail_label)) },
-                                    placeholder = { Text("name@gmail.com", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Email, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("gmail_email_input")
-                                )
+                            Text(
+                                text = "Enter your name and choose your Gmail account from the Google prompt to verify and create your workspace.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
 
-                                Spacer(Modifier.height(8.dp))
-
-                                Text(
-                                    text = "After Google verification, you can log in anytime using only your verified Gmail.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    AuthErrorBanner(errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(14.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_gmail_signup_button),
-                                    icon = Icons.Filled.VerifiedUser,
-                                    isLoading = isLoading,
-                                    onClick = { triggerGmailSignUp() },
-                                    modifier = Modifier.testTag("gmail_signup_button")
-                                )
-                            } else {
-                                // GMAIL LOG IN (Gmail only)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(colors.inputBg)
-                                        .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
-                                        .padding(14.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = colors.onlineGreen,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Column {
-                                            Text(
-                                                text = "Verified Gmail Login",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.textPrimary
-                                            )
-                                            Text(
-                                                text = "Already signed up? Tap below to log in instantly with your Gmail account only.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textSecondary
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(12.dp))
-                                    AuthErrorBanner(errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(16.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_gmail_login_button),
-                                    icon = Icons.Filled.Email,
-                                    isLoading = isLoading,
-                                    onClick = { triggerGmailLogin() },
-                                    modifier = Modifier.testTag("gmail_login_button")
-                                )
-                            }
-                        } else {
-                            // OPTION 2: MOBILE SIGN-UP (Name + Number -> OTP) / LOGIN (Number Only -> OTP)
-                            val activeVerificationId = verificationId
-                            if (activeVerificationId == null) {
-                                if (flowMode == AuthFlowMode.SIGN_UP) {
-                                    OutlinedTextField(
-                                        value = phoneNameInput,
-                                        onValueChange = {
-                                            phoneNameInput = it
-                                            errorMessage = null
-                                        },
-                                        label = { Text(stringResource(R.string.auth_name_label)) },
-                                        placeholder = { Text("e.g. Abdus Salam", color = colors.textMuted) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
-                                        },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = fieldColors,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("phone_name_input")
-                                    )
-
-                                    Spacer(Modifier.height(12.dp))
-                                } else {
-                                    Text(
-                                        text = "Already verified? Enter your mobile number only to receive a login OTP.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                }
-
-                                Text(
-                                    text = "Country Code",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textSecondary
-                                )
-                                Spacer(Modifier.height(6.dp))
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    supportedCountryDialCodes.forEach { option ->
-                                        val selected = selectedDialCode == option.code
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(
-                                                    if (selected) colors.accentMid.copy(alpha = 0.22f)
-                                                    else colors.inputBg
-                                                )
-                                                .border(
-                                                    width = if (selected) 1.4.dp else 1.dp,
-                                                    color = if (selected) colors.accentStart else colors.cardBorder,
-                                                    shape = RoundedCornerShape(12.dp)
-                                                )
-                                                .clickable {
-                                                    selectedDialCode = option.code
-                                                    errorMessage = null
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = option.label,
-                                                fontFamily = MonoFontFamily,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) colors.accentStart else colors.textPrimary
-                                            )
-                                        }
-                                    }
-                                }
-
+                            if (errorMessage != null) {
                                 Spacer(Modifier.height(12.dp))
+                                AuthErrorBanner(errorMessage.orEmpty())
+                            }
 
-                                OutlinedTextField(
-                                    value = phoneInput,
-                                    onValueChange = { next ->
-                                        phoneInput = next.filter { it.isDigit() || it == '+' || it == ' ' || it == '-' }
-                                        errorMessage = null
-                                    },
-                                    label = { Text(stringResource(R.string.auth_phone_label)) },
-                                    placeholder = {
-                                        Text(
-                                            text = if (selectedDialCode == "+880") "017XXXXXXXX" else "Enter mobile number",
-                                            color = colors.textMuted
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Phone, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    prefix = {
-                                        if (!phoneInput.trim().startsWith("+")) {
-                                            Text(
-                                                text = "$selectedDialCode ",
-                                                fontFamily = MonoFontFamily,
-                                                color = colors.accentStart,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Phone,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("phone_number_input")
-                                )
+                            Spacer(Modifier.height(16.dp))
 
-                                if (previewFormatted is PhoneFormatResult.Valid) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "SMS OTP target: ${previewFormatted.e164Phone}",
-                                        fontFamily = MonoFontFamily,
-                                        fontSize = 11.5.sp,
-                                        color = colors.onlineGreen
+                            AuthGradientButton(
+                                text = stringResource(R.string.auth_gmail_signup_button),
+                                icon = Icons.Filled.VerifiedUser,
+                                isLoading = isLoading,
+                                onClick = { launchGmailAuth(requireName = true) },
+                                modifier = Modifier.testTag("gmail_signup_button")
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.inputBg)
+                                    .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                                    .padding(14.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Email,
+                                        contentDescription = null,
+                                        tint = colors.onlineGreen,
+                                        modifier = Modifier.size(22.dp)
                                     )
-                                }
-
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(12.dp))
-                                    AuthErrorBanner(errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(16.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_send_otp_button),
-                                    icon = Icons.Filled.Sms,
-                                    isLoading = isLoading,
-                                    onClick = { triggerSendOtp(useResendToken = false) },
-                                    modifier = Modifier.testTag("phone_send_otp_button")
-                                )
-                            } else {
-                                // STEP 2: Verify 6-Digit SMS OTP
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "Verify OTP Code",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = colors.textPrimary
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            if (!isLoading) {
-                                                verificationId = null
-                                                otpInput = ""
-                                                errorMessage = null
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Edit,
-                                            contentDescription = "Change number",
-                                            tint = colors.accentStart,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Change", color = colors.accentStart, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-
-                                Text(
-                                    text = "Sent via SMS to ${sentPhoneE164.orEmpty()}",
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF7DD3FC)
-                                )
-
-                                Spacer(Modifier.height(14.dp))
-
-                                OutlinedTextField(
-                                    value = otpInput,
-                                    onValueChange = { next ->
-                                        otpInput = next.filter { it.isDigit() }.take(6)
-                                        errorMessage = null
-                                    },
-                                    label = { Text(stringResource(R.string.auth_otp_label)) },
-                                    placeholder = { Text("123456", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Sms, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Number,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("phone_otp_input")
-                                )
-
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(12.dp))
-                                    AuthErrorBanner(errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(16.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_verify_otp_button),
-                                    icon = Icons.Filled.VerifiedUser,
-                                    isLoading = isLoading,
-                                    onClick = {
-                                        errorMessage = null
-                                        isLoading = true
-                                        verifyOtpCode(
-                                            verificationId = activeVerificationId,
-                                            otpCode = otpInput,
-                                            displayName = if (flowMode == AuthFlowMode.SIGN_UP) phoneNameInput else null,
-                                            scope = scope,
-                                            onSuccess = {
-                                                isLoading = false
-                                                onAuthSuccess()
-                                            },
-                                            onError = { msg ->
-                                                isLoading = false
-                                                errorMessage = msg
-                                            }
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("phone_verify_otp_button")
-                                )
-
-                                Spacer(Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (resendSecondsLeft > 0) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
                                         Text(
-                                            text = "Resend OTP available in ${resendSecondsLeft}s",
+                                            text = "Gmail Account Login",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "Already verified? Tap below to log in using your Gmail account.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted
+                                            color = colors.textSecondary
                                         )
-                                    } else {
-                                        TextButton(
-                                            onClick = { if (!isLoading) triggerSendOtp(useResendToken = true) },
-                                            modifier = Modifier.testTag("phone_resend_otp_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Refresh,
-                                                contentDescription = null,
-                                                tint = colors.accentStart,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = stringResource(R.string.auth_resend_otp),
-                                                color = colors.accentStart,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
                                     }
                                 }
                             }
+
+                            if (errorMessage != null) {
+                                Spacer(Modifier.height(12.dp))
+                                AuthErrorBanner(errorMessage.orEmpty())
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+
+                            AuthGradientButton(
+                                text = stringResource(R.string.auth_gmail_login_button),
+                                icon = Icons.Filled.Email,
+                                isLoading = isLoading,
+                                onClick = { launchGmailAuth(requireName = false) },
+                                modifier = Modifier.testTag("gmail_login_button")
+                            )
                         }
                     }
                 }
@@ -1090,44 +624,6 @@ fun AuthScreen(
 }
 
 @Composable
-private fun AuthMethodTabButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalCpanelColors.current
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(
-                if (selected) colors.primaryButtonBrush
-                else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) Color.White else colors.textSecondary,
-            modifier = Modifier.size(17.dp)
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = if (selected) Color.White else colors.textSecondary
-        )
-    }
-}
-
-@Composable
 private fun AuthModePill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1146,7 +642,7 @@ private fun AuthModePill(
                 shape = RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 10.dp),
+            .padding(vertical = 10.dp, horizontal = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1154,12 +650,12 @@ private fun AuthModePill(
             imageVector = icon,
             contentDescription = null,
             tint = if (selected) colors.accentStart else colors.textSecondary,
-            modifier = Modifier.size(15.dp)
+            modifier = Modifier.size(16.dp)
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
+            style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
             color = if (selected) colors.accentStart else colors.textSecondary
