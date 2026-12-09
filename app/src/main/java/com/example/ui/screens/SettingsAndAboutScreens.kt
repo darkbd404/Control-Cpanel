@@ -98,7 +98,7 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
-    userEmail: String?,
+    userPhoneNumber: String?,
     onBack: (() -> Unit)? = null,
     onDarkModeChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
@@ -343,7 +343,7 @@ fun SettingsScreen(
                                 onClick = onOpenMainDomain
                             )
                             HorizontalDivider(color = colors.subtleBorder)
-                            SettingsInfoRow("Cloud Account", userEmail ?: "Google Sign-In Active")
+                            SettingsInfoRow("Mobile Account", userPhoneNumber ?: "Mobile Auth Active")
                             HorizontalDivider(color = colors.subtleBorder)
                             SettingsInfoRow("Storage", "Cloud Sync • Firebase Firestore")
                         }
@@ -462,7 +462,7 @@ fun SettingsScreen(
             title = { Text("Sign out of Cpanel?", color = colors.textPrimary) },
             text = {
                 Text(
-                    "Your cloud-synced apps, domains, and categories remain safely stored in your Google workspace.",
+                    "Your cloud-synced apps, domains, and categories remain safely stored in your Cpanel cloud workspace.",
                     color = colors.textSecondary
                 )
             },

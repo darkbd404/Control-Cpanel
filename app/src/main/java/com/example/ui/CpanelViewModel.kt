@@ -44,8 +44,7 @@ data class BrowserLaunchRequest(
 class CpanelViewModel(
     val userId: String,
     val userDisplayName: String?,
-    val userEmail: String?,
-    val userPhotoUrl: String?,
+    val userPhoneNumber: String?,
     private val repository: CpanelRepository,
     private val appContext: Context
 ) : ViewModel() {
@@ -121,9 +120,9 @@ class CpanelViewModel(
         viewModelScope.launch {
             _isRefreshing.value = true
             val result = repository.ensureWorkspaceInitialized(
-                displayName = userDisplayName,
-                email = userEmail,
-                photoUrl = userPhotoUrl
+                displayName = userDisplayName?.takeIf { it.isNotBlank() } ?: userPhoneNumber,
+                email = null,
+                photoUrl = null
             )
             result.onFailure { err ->
                 notify(err.toFriendlyFirestoreMessage("Could not sync initial workspace."))
@@ -135,7 +134,11 @@ class CpanelViewModel(
     fun refreshWorkspace() {
         viewModelScope.launch {
             _isRefreshing.value = true
-            val res = repository.ensureWorkspaceInitialized(userDisplayName, userEmail, userPhotoUrl)
+            val res = repository.ensureWorkspaceInitialized(
+                displayName = userDisplayName?.takeIf { it.isNotBlank() } ?: userPhoneNumber,
+                email = null,
+                photoUrl = null
+            )
             if (res.isSuccess) {
                 notify("Panel synced with cloud")
             } else {

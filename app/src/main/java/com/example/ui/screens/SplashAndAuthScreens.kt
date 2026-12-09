@@ -16,6 +16,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,22 +36,30 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,17 +73,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.onGoogleSignInClicked
+import com.example.auth.PhoneFormatResult
+import com.example.auth.PhoneNumberFormatter
+import com.example.auth.performSignOut
+import com.example.auth.sendPhoneOtp
+import com.example.auth.supportedCountryDialCodes
+import com.example.auth.verifyOtpCode
 import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CpanelBrandLogo
 import com.example.ui.components.CpanelCard
@@ -84,6 +99,7 @@ import com.example.ui.theme.BannerIndigo
 import com.example.ui.theme.BannerPurple
 import com.example.ui.theme.LocalCpanelColors
 import com.example.ui.theme.MonoFontFamily
+import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 
 @Composable
@@ -270,13 +286,85 @@ fun AuthScreen(
     val colors = LocalCpanelColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    var selectedDialCode by remember { mutableStateOf("+880") }
+    var fullNameInput by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
+    var otpInput by remember { mutableStateOf("") }
+
+    var sentPhoneE164 by remember { mutableStateOf<String?>(null) }
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var resendSecondsLeft by remember { mutableIntStateOf(0) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { visible = true }
+
+    LaunchedEffect(resendSecondsLeft) {
+        if (resendSecondsLeft > 0) {
+            delay(1000L)
+            resendSecondsLeft -= 1
+        }
+    }
+
+    val previewFormatted = remember(selectedDialCode, phoneInput) {
+        PhoneNumberFormatter.normalizeAndValidate(selectedDialCode, phoneInput)
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedContainerColor = colors.inputBg,
+        unfocusedContainerColor = colors.inputBg,
+        focusedBorderColor = colors.accentStart,
+        unfocusedBorderColor = colors.cardBorder,
+        cursorColor = colors.accentStart,
+        focusedLabelColor = colors.accentStart,
+        unfocusedLabelColor = colors.textSecondary
+    )
+
+    fun triggerSendOtp(useResendToken: Boolean) {
+        val targetE164 = if (useResendToken && sentPhoneE164 != null) {
+            sentPhoneE164!!
+        } else {
+            when (val res = PhoneNumberFormatter.normalizeAndValidate(selectedDialCode, phoneInput)) {
+                is PhoneFormatResult.Invalid -> {
+                    errorMessage = res.reason
+                    return
+                }
+                is PhoneFormatResult.Valid -> res.e164Phone
+            }
+        }
+
+        errorMessage = null
+        isLoading = true
+        sendPhoneOtp(
+            context = context,
+            e164Phone = targetE164,
+            displayName = fullNameInput,
+            resendToken = if (useResendToken) resendToken else null,
+            scope = scope,
+            onCodeSent = { vId, token ->
+                isLoading = false
+                sentPhoneE164 = targetE164
+                verificationId = vId
+                resendToken = token
+                resendSecondsLeft = 60
+                otpInput = ""
+            },
+            onAutoSignedIn = {
+                isLoading = false
+                onAuthSuccess()
+            },
+            onError = { msg ->
+                isLoading = false
+                errorMessage = msg
+            }
+        )
+    }
 
     Box(
         modifier = modifier
@@ -317,14 +405,14 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .widthIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    CpanelBrandLogo(size = 54.dp, cornerRadius = 15.dp, fontSize = 25.sp)
+                    CpanelBrandLogo(size = 52.dp, cornerRadius = 14.dp, fontSize = 24.sp)
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
@@ -340,13 +428,13 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
                 // Animated Server Rack GIF Showcase
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(166.dp)
+                        .height(152.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.42f), RoundedCornerShape(22.dp))
                 ) {
@@ -393,145 +481,357 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
                 CpanelCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 22.dp,
                     borderColor = colors.accentMid.copy(alpha = 0.35f),
-                    contentPadding = PaddingValues(20.dp)
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = stringResource(R.string.auth_welcome_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.textPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.auth_welcome_desc),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                    val activeVerificationId = verificationId
+                    if (activeVerificationId == null) {
+                        // STEP 1: Enter Mobile Number (BD +880 default)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = stringResource(R.string.auth_welcome_title),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.textPrimary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.auth_welcome_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
 
-                        Spacer(Modifier.height(16.dp))
-
-                        AuthHighlightRow(
-                            icon = Icons.Filled.Language,
-                            title = "Unified In-App Browser",
-                            subtitle = "Open salam864.shop, Namecheap, cPanel & portals inside Cpanel"
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        AuthHighlightRow(
-                            icon = Icons.Filled.Widgets,
-                            title = "Unlimited Apps & Categories",
-                            subtitle = "Customize icons, order, quick-access shortcuts & themes"
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        AuthHighlightRow(
-                            icon = Icons.Filled.CloudDone,
-                            title = "Google Cloud Sync",
-                            subtitle = "Private encrypted workspace per Google account"
-                        )
-
-                        if (errorMessage != null) {
                             Spacer(Modifier.height(14.dp))
+
+                            OutlinedTextField(
+                                value = fullNameInput,
+                                onValueChange = { fullNameInput = it },
+                                label = { Text(stringResource(R.string.auth_name_label)) },
+                                placeholder = { Text("e.g. Salam", color = colors.textMuted) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_name_input")
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            Text(
+                                text = "Country Code",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            Spacer(Modifier.height(6.dp))
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.dangerRed.copy(alpha = 0.14f))
-                                    .border(1.dp, colors.dangerRed.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = colors.dangerRed,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
+                                supportedCountryDialCodes.forEach { option ->
+                                    val selected = selectedDialCode == option.code
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected) colors.accentMid.copy(alpha = 0.22f)
+                                                else colors.inputBg
+                                            )
+                                            .border(
+                                                width = if (selected) 1.4.dp else 1.dp,
+                                                color = if (selected) colors.accentStart else colors.cardBorder,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                selectedDialCode = option.code
+                                                errorMessage = null
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.accentStart else colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            OutlinedTextField(
+                                value = phoneInput,
+                                onValueChange = { next ->
+                                    phoneInput = next.filter { it.isDigit() || it == '+' || it == ' ' || it == '-' }
+                                    errorMessage = null
+                                },
+                                label = { Text(stringResource(R.string.auth_phone_label)) },
+                                placeholder = {
+                                    Text(
+                                        text = if (selectedDialCode == "+880") "017XXXXXXXX" else "Enter mobile number",
+                                        color = colors.textMuted
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Phone, contentDescription = null, tint = colors.accentStart)
+                                },
+                                prefix = {
+                                    if (!phoneInput.trim().startsWith("+")) {
+                                        Text(
+                                            text = "$selectedDialCode ",
+                                            fontFamily = MonoFontFamily,
+                                            color = colors.accentStart,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Phone,
+                                    imeAction = ImeAction.Done
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_number_input")
+                            )
+
+                            if (previewFormatted is PhoneFormatResult.Valid) {
+                                Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = errorMessage.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.dangerRed
+                                    text = "SMS OTP target: ${previewFormatted.e164Phone}",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = colors.onlineGreen
                                 )
                             }
-                        }
 
-                        Spacer(Modifier.height(18.dp))
+                            if (errorMessage != null) {
+                                Spacer(Modifier.height(12.dp))
+                                AuthErrorBanner(errorMessage.orEmpty())
+                            }
 
-                        Surface(
-                            onClick = {
-                                if (!isLoading) {
-                                    errorMessage = null
-                                    isLoading = true
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            isLoading = false
-                                            onAuthSuccess()
-                                        },
-                                        onAuthError = { msg ->
-                                            isLoading = false
-                                            errorMessage = msg
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = {
-                                            isLoading = false
-                                        }
-                                    )
-                                }
-                            },
-                            enabled = !isLoading,
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color.Transparent,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .testTag("google_sign_in_button")
-                        ) {
-                            Box(
+                            Spacer(Modifier.height(16.dp))
+
+                            Surface(
+                                onClick = { if (!isLoading) triggerSendOtp(useResendToken = false) },
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(colors.primaryButtonBrush),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .testTag("phone_send_otp_button")
                             ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(24.dp),
-                                        color = Color.White,
-                                        strokeWidth = 2.5.dp
-                                    )
-                                } else {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White),
-                                            contentAlignment = Alignment.Center
-                                        ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.primaryButtonBrush),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    } else {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Sms,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
                                             Text(
-                                                text = "G",
-                                                color = Color(0xFFEA4335),
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 15.sp
+                                                text = stringResource(R.string.auth_send_otp_button),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
                                             )
                                         }
-                                        Spacer(Modifier.width(12.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // STEP 2: Verify 6-Digit OTP
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Verify OTP Code",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = colors.textPrimary
+                                )
+                                TextButton(
+                                    onClick = {
+                                        if (!isLoading) {
+                                            verificationId = null
+                                            otpInput = ""
+                                            errorMessage = null
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Change number",
+                                        tint = colors.accentStart,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Change", color = colors.accentStart, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            Text(
+                                text = "Sent via SMS to ${sentPhoneE164.orEmpty()}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                color = Color(0xFF7DD3FC)
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+
+                            OutlinedTextField(
+                                value = otpInput,
+                                onValueChange = { next ->
+                                    otpInput = next.filter { it.isDigit() }.take(6)
+                                    errorMessage = null
+                                },
+                                label = { Text(stringResource(R.string.auth_otp_label)) },
+                                placeholder = { Text("123456", color = colors.textMuted) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Sms, contentDescription = null, tint = colors.accentStart)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_otp_input")
+                            )
+
+                            if (errorMessage != null) {
+                                Spacer(Modifier.height(12.dp))
+                                AuthErrorBanner(errorMessage.orEmpty())
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+
+                            Surface(
+                                onClick = {
+                                    if (!isLoading) {
+                                        errorMessage = null
+                                        isLoading = true
+                                        verifyOtpCode(
+                                            verificationId = activeVerificationId,
+                                            otpCode = otpInput,
+                                            displayName = fullNameInput,
+                                            scope = scope,
+                                            onSuccess = {
+                                                isLoading = false
+                                                onAuthSuccess()
+                                            },
+                                            onError = { msg ->
+                                                isLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    }
+                                },
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .testTag("phone_verify_otp_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.primaryButtonBrush),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    } else {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.VerifiedUser,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                text = stringResource(R.string.auth_verify_otp_button),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (resendSecondsLeft > 0) {
+                                    Text(
+                                        text = "Resend OTP available in ${resendSecondsLeft}s",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = { if (!isLoading) triggerSendOtp(useResendToken = true) },
+                                        modifier = Modifier.testTag("phone_resend_otp_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = null,
+                                            tint = colors.accentStart,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = stringResource(R.string.auth_google_button),
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White
+                                            text = stringResource(R.string.auth_resend_otp),
+                                            color = colors.accentStart,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
@@ -562,42 +862,29 @@ fun AuthScreen(
 }
 
 @Composable
-private fun AuthHighlightRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
+private fun AuthErrorBanner(message: String) {
     val colors = LocalCpanelColors.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.dangerRed.copy(alpha = 0.14f))
+            .border(1.dp, colors.dangerRed.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(colors.accentMid.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.accentStart,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.textPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-        }
+        Icon(
+            imageVector = Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint = colors.dangerRed,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.dangerRed
+        )
     }
 }
+

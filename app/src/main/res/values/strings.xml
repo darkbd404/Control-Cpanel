@@ -18,11 +18,15 @@
     <string name="nav_admin">Admin</string>
 
     <!-- Auth -->
-    <string name="auth_welcome_title">Sign in to Cpanel</string>
-    <string name="auth_welcome_desc">Sync your domains, hosting panels, custom WebView apps, and categories securely across devices.</string>
-    <string name="auth_google_button">Sign in with Google</string>
+    <string name="auth_welcome_title">Sign up with Mobile</string>
+    <string name="auth_welcome_desc">Enter your mobile number to receive a 6-digit SMS OTP and sync your domains, hosting panels, and custom apps.</string>
+    <string name="auth_send_otp_button">Send OTP Code</string>
+    <string name="auth_verify_otp_button">Verify &amp; Continue</string>
+    <string name="auth_resend_otp">Resend OTP</string>
     <string name="auth_sign_out">Sign Out</string>
-    <string name="auth_config_missing">Google Sign-In configuration missing.</string>
+    <string name="auth_phone_label">Mobile Number</string>
+    <string name="auth_otp_label">6-Digit OTP Code</string>
+    <string name="auth_name_label">Your Name (Optional)</string>
 
     <!-- Dashboard -->
     <string name="welcome_banner_title">Welcome Back!</string>

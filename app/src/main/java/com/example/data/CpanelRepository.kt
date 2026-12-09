@@ -42,7 +42,7 @@ class CpanelRepository(private val db: FirebaseFirestore) {
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
-            throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            throw IllegalStateException("User must be signed in before accessing Firestore.")
         }
         return uid
     }

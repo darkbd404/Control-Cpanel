@@ -118,8 +118,7 @@ fun DashboardScreen(
     isOnline: Boolean,
     isRefreshing: Boolean,
     userDisplayName: String?,
-    userEmail: String?,
-    userPhotoUrl: String?,
+    userPhoneNumber: String?,
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
     onOpenAppDetails: (String) -> Unit,
@@ -249,21 +248,12 @@ fun DashboardScreen(
                         .testTag("dashboard_profile_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (!userPhotoUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = userPhotoUrl,
-                                contentDescription = userDisplayName ?: "Account profile",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = userDisplayName ?: "Account profile",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = userDisplayName ?: userPhoneNumber ?: "Account profile",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -739,16 +729,7 @@ fun DashboardScreen(
             textContentColor = colors.textSecondary,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!userPhotoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = userPhotoUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(40.dp).clip(CircleShape)
-                        )
-                    } else {
-                        CpanelBrandLogo(size = 38.dp, cornerRadius = 10.dp, fontSize = 17.sp)
-                    }
+                    CpanelBrandLogo(size = 38.dp, cornerRadius = 10.dp, fontSize = 17.sp)
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
@@ -757,7 +738,7 @@ fun DashboardScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = userEmail?.takeIf { it.isNotBlank() } ?: "salam864.shop",
+                            text = userPhoneNumber?.takeIf { it.isNotBlank() } ?: "salam864.shop",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -766,7 +747,7 @@ fun DashboardScreen(
             },
             text = {
                 Text(
-                    text = "Synced via Google Account & Firebase Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
+                    text = "Synced via Mobile OTP & Firebase Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

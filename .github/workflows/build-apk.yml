@@ -104,7 +104,7 @@ jobs:
           else
             {
               echo "### Missing app/google-services.json"
-              echo "Google Sign-In & Firebase require \`app/google-services.json\`."
+              echo "Firebase Phone Auth & Firestore require \`app/google-services.json\`."
               echo "Either:"
               echo "1. Keep \`app/google-services.json\` committed in your repository, OR"
               echo "2. Add a GitHub Actions Secret named \`GOOGLE_SERVICES_JSON\` (raw JSON) or \`GOOGLE_SERVICES_JSON_BASE64\`."

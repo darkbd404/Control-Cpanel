@@ -56,7 +56,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +70,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -82,7 +80,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.auth.attemptAutoSignIn
 import com.example.auth.performSignOut
 import com.example.data.CpanelRepository
 import com.example.data.model.AccentPreset
@@ -168,8 +165,6 @@ private val primaryTabs = listOf(
 fun CpanelRootApp() {
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
     var splashDone by remember { mutableStateOf(false) }
@@ -181,20 +176,6 @@ fun CpanelRootApp() {
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
             Firebase.auth.removeAuthStateListener(listener)
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
-                },
-                onUnauthenticated = {},
-                scope = scope
-            )
         }
     }
 
@@ -235,8 +216,7 @@ fun CpanelRootApp() {
                                     CpanelViewModel(
                                         userId = user.uid,
                                         userDisplayName = user.displayName,
-                                        userEmail = user.email,
-                                        userPhotoUrl = user.photoUrl?.toString(),
+                                        userPhoneNumber = user.phoneNumber,
                                         repository = CpanelRepository(appContext),
                                         appContext = appContext
                                     )
@@ -246,16 +226,11 @@ fun CpanelRootApp() {
                         CpanelMainShell(
                             viewModel = vm,
                             userDisplayName = user.displayName,
-                            userEmail = user.email,
-                            userPhotoUrl = user.photoUrl?.toString(),
+                            userPhoneNumber = user.phoneNumber,
                             onSignOut = {
-                                performSignOut(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSignOutComplete = {
-                                        currentUser = null
-                                    }
-                                )
+                                performSignOut {
+                                    currentUser = null
+                                }
                             }
                         )
                     }
@@ -269,8 +244,7 @@ fun CpanelRootApp() {
 private fun CpanelMainShell(
     viewModel: CpanelViewModel,
     userDisplayName: String?,
-    userEmail: String?,
-    userPhotoUrl: String?,
+    userPhoneNumber: String?,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -464,8 +438,7 @@ private fun CpanelMainShell(
                                     isOnline = isOnline,
                                     isRefreshing = isRefreshing,
                                     userDisplayName = userDisplayName,
-                                    userEmail = userEmail,
-                                    userPhotoUrl = userPhotoUrl,
+                                    userPhoneNumber = userPhoneNumber,
                                     onRefresh = viewModel::refreshWorkspace,
                                     onOpenUrl = ::openInWebView,
                                     onOpenAppDetails = { appId -> navController.navigate(CpanelRoutes.appDetails(appId)) },
@@ -726,7 +699,7 @@ private fun CpanelMainShell(
                             composable(CpanelRoutes.SETTINGS) {
                                 SettingsScreen(
                                     settings = settings,
-                                    userEmail = userEmail,
+                                    userPhoneNumber = userPhoneNumber,
                                     onDarkModeChange = viewModel::setDarkMode,
                                     onAccentPresetChange = viewModel::setAccentPreset,
                                     onLayoutModeChange = viewModel::setLayoutMode,
