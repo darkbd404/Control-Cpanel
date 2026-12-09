@@ -2,24 +2,24 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
+import android.util.Patterns
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CpanelRepository
+import com.example.data.local.UserSettingsEntity
 import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
-import com.example.data.toFriendlyFirestoreMessage
 import com.example.util.LocalIconStorage
 import com.example.util.UrlValidationResult
 import com.example.util.UrlValidator
 import com.example.util.observeNetworkOnline
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class BrowserLaunchRequest(
     val title: String,
@@ -45,7 +46,7 @@ class CpanelViewModel(
     val userId: String,
     val userDisplayName: String?,
     val userEmail: String?,
-    val userPhotoUrl: String?,
+    val userPhoneNumber: String?,
     private val repository: CpanelRepository,
     private val appContext: Context
 ) : ViewModel() {
@@ -72,11 +73,8 @@ class CpanelViewModel(
     val appsState: StateFlow<UiState<List<ManagedApp>>> = repository.observeApps(userId)
         .map<List<ManagedApp>, UiState<List<ManagedApp>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            emit(UiState.Error((firestoreError ?: error).toFriendlyFirestoreMessage("Failed to load apps.")))
+            if (error is CancellationException) throw error
+            emit(UiState.Error(error.localizedMessage ?: "Failed to load apps."))
         }
         .stateIn(
             scope = viewModelScope,
@@ -87,11 +85,8 @@ class CpanelViewModel(
     val categoriesState: StateFlow<UiState<List<AppCategory>>> = repository.observeCategories(userId)
         .map<List<AppCategory>, UiState<List<AppCategory>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            emit(UiState.Error((firestoreError ?: error).toFriendlyFirestoreMessage("Failed to load categories.")))
+            if (error is CancellationException) throw error
+            emit(UiState.Error(error.localizedMessage ?: "Failed to load categories."))
         }
         .stateIn(
             scope = viewModelScope,
@@ -101,10 +96,7 @@ class CpanelViewModel(
 
     val settings: StateFlow<UserSettings> = repository.observeSettings(userId)
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
+            if (error is CancellationException) throw error
             emit(UserSettings(userId = userId))
         }
         .stateIn(
@@ -121,13 +113,13 @@ class CpanelViewModel(
         viewModelScope.launch {
             _isRefreshing.value = true
             val result = repository.ensureWorkspaceInitialized(
+                uid = userId,
                 displayName = userDisplayName?.takeIf { it.isNotBlank() }
                     ?: userEmail?.substringBefore('@'),
-                email = userEmail,
-                photoUrl = userPhotoUrl
+                email = userEmail
             )
             result.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not sync initial workspace."))
+                notify(err.localizedMessage ?: "Could not initialize workspace.")
             }
             _isRefreshing.value = false
         }
@@ -137,15 +129,15 @@ class CpanelViewModel(
         viewModelScope.launch {
             _isRefreshing.value = true
             val res = repository.ensureWorkspaceInitialized(
+                uid = userId,
                 displayName = userDisplayName?.takeIf { it.isNotBlank() }
                     ?: userEmail?.substringBefore('@'),
-                email = userEmail,
-                photoUrl = userPhotoUrl
+                email = userEmail
             )
             if (res.isSuccess) {
-                notify("Panel synced with cloud")
+                notify("Panel refreshed")
             } else {
-                notify(res.exceptionOrNull()?.toFriendlyFirestoreMessage("Sync failed") ?: "Sync failed")
+                notify(res.exceptionOrNull()?.localizedMessage ?: "Refresh failed")
             }
             _isRefreshing.value = false
         }
@@ -175,7 +167,7 @@ class CpanelViewModel(
         _activeBrowserSession.value = request
         if (!appId.isNullOrBlank()) {
             viewModelScope.launch {
-                repository.recordAppOpen(appId)
+                repository.recordAppOpen(userId, appId)
             }
         }
         return request
@@ -233,6 +225,7 @@ class CpanelViewModel(
                 )
                 val nextOrder = (currentApps().maxOfOrNull { it.sortOrder } ?: -1L) + 1L
                 val res = repository.addApp(
+                    uid = userId,
                     name = cleanName,
                     url = (urlResult as UrlValidationResult.Valid).normalizedUrl,
                     categoryId = catId,
@@ -249,7 +242,7 @@ class CpanelViewModel(
                     notify("$cleanName added to Cpanel")
                     onSuccess(newId)
                 }.onFailure { err ->
-                    onError(err.toFriendlyFirestoreMessage("Failed to save app."))
+                    onError(err.localizedMessage ?: "Failed to save app.")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -306,6 +299,7 @@ class CpanelViewModel(
                     customCategoryColor = customCategoryColor
                 )
                 val res = repository.updateApp(
+                    uid = userId,
                     appId = app.id,
                     name = cleanName,
                     url = (urlResult as UrlValidationResult.Valid).normalizedUrl,
@@ -323,7 +317,7 @@ class CpanelViewModel(
                     notify("$cleanName updated")
                     onSuccess()
                 }.onFailure { err ->
-                    onError(err.toFriendlyFirestoreMessage("Failed to update app."))
+                    onError(err.localizedMessage ?: "Failed to update app.")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -349,6 +343,7 @@ class CpanelViewModel(
 
             val nextOrder = (currentCategories().maxOfOrNull { it.sortOrder } ?: -1L) + 1L
             val created = repository.createCategory(
+                uid = userId,
                 name = customTrimmed.take(40),
                 colorHex = customCategoryColor,
                 iconKey = "folder",
@@ -361,29 +356,29 @@ class CpanelViewModel(
             ?: currentCategories().firstOrNull()
         if (chosen != null) return chosen.id to chosen.name
 
-        val fallback = repository.createCategory("General", "#0EA5E9", "folder", 0L).getOrThrow()
+        val fallback = repository.createCategory(userId, "General", "#0EA5E9", "folder", 0L).getOrThrow()
         return fallback.id to fallback.name
     }
 
     fun deleteApp(app: ManagedApp, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
-            val res = repository.deleteApp(app.id)
+            val res = repository.deleteApp(userId, app.id)
             res.onSuccess {
                 notify("${app.name} removed")
                 onDeleted()
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not delete app."))
+                notify(err.localizedMessage ?: "Could not delete app.")
             }
         }
     }
 
     fun changeAppCategory(app: ManagedApp, category: AppCategory) {
         viewModelScope.launch {
-            val res = repository.changeAppCategory(app.id, category.id, category.name)
+            val res = repository.changeAppCategory(userId, app.id, category.id, category.name)
             res.onSuccess {
                 notify("Moved ${app.name} to ${category.name}")
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not change category."))
+                notify(err.localizedMessage ?: "Could not change category.")
             }
         }
     }
@@ -391,11 +386,11 @@ class CpanelViewModel(
     fun toggleQuickAccess(app: ManagedApp) {
         val next = !app.pinnedQuickAccess
         viewModelScope.launch {
-            val res = repository.toggleQuickAccess(app.id, next)
+            val res = repository.toggleQuickAccess(userId, app.id, next)
             res.onSuccess {
                 notify(if (next) "${app.name} pinned to Quick Access" else "${app.name} unpinned")
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not update shortcut."))
+                notify(err.localizedMessage ?: "Could not update shortcut.")
             }
         }
     }
@@ -409,9 +404,9 @@ class CpanelViewModel(
         val item = list.removeAt(idx)
         list.add(target, item)
         viewModelScope.launch {
-            val res = repository.reorderApps(list.map { it.id })
+            val res = repository.reorderApps(userId, list.map { it.id })
             res.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not reorder apps."))
+                notify(err.localizedMessage ?: "Could not reorder apps.")
             }
         }
     }
@@ -429,12 +424,12 @@ class CpanelViewModel(
         }
         viewModelScope.launch {
             val nextOrder = (currentCategories().maxOfOrNull { it.sortOrder } ?: -1L) + 1L
-            val res = repository.createCategory(trimmed, colorHex, iconKey, nextOrder)
+            val res = repository.createCategory(userId, trimmed, colorHex, iconKey, nextOrder)
             res.onSuccess {
                 notify("Category \"$trimmed\" created")
                 onDone()
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not create category."))
+                notify(err.localizedMessage ?: "Could not create category.")
             }
         }
     }
@@ -454,6 +449,7 @@ class CpanelViewModel(
         viewModelScope.launch {
             val linkedApps = currentApps().filter { it.categoryId == category.id }
             val res = repository.updateCategory(
+                uid = userId,
                 categoryId = category.id,
                 name = trimmed,
                 colorHex = colorHex,
@@ -465,7 +461,7 @@ class CpanelViewModel(
                 notify("Category updated")
                 onDone()
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not update category."))
+                notify(err.localizedMessage ?: "Could not update category.")
             }
         }
     }
@@ -479,6 +475,7 @@ class CpanelViewModel(
         }
         viewModelScope.launch {
             val res = repository.deleteCategory(
+                uid = userId,
                 categoryId = category.id,
                 fallbackCategory = remaining.firstOrNull(),
                 appsInCategory = linkedApps
@@ -486,7 +483,7 @@ class CpanelViewModel(
             res.onSuccess {
                 notify("Deleted category \"${category.name}\"")
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not delete category."))
+                notify(err.localizedMessage ?: "Could not delete category.")
             }
         }
     }
@@ -494,13 +491,14 @@ class CpanelViewModel(
     fun restoreStarterCatalog() {
         viewModelScope.launch {
             val res = repository.restoreStarterApps(
+                uid = userId,
                 existingAppIds = currentApps().map { it.id }.toSet(),
                 existingCategoryIds = currentCategories().map { it.id }.toSet()
             )
             res.onSuccess { count ->
                 notify(if (count > 0) "Restored $count starter app(s)" else "All starter apps are already present")
             }.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Could not restore defaults."))
+                notify(err.localizedMessage ?: "Could not restore defaults.")
             }
         }
     }
@@ -536,12 +534,12 @@ class CpanelViewModel(
                         it.readText()
                     } ?: throw IllegalStateException("Could not read selected backup file.")
                 }
-                repository.importBackupJson(raw)
+                repository.importBackupJson(userId, raw)
                     .onSuccess { (appCount, catCount) ->
-                        notify("Restored $appCount app(s) and $catCount category(ies) to cloud")
+                        notify("Restored $appCount app(s) and $catCount category(ies)")
                     }
                     .onFailure { err ->
-                        notify(err.toFriendlyFirestoreMessage("Invalid Cpanel backup file."))
+                        notify(err.localizedMessage ?: "Invalid Cpanel backup file.")
                     }
             } catch (e: CancellationException) {
                 throw e
@@ -551,40 +549,57 @@ class CpanelViewModel(
         }
     }
 
-    fun setDarkMode(enabled: Boolean) = updateSetting("darkModeEnabled" to enabled)
-    fun setAccentPreset(preset: AccentPreset) = updateSetting("accentPreset" to preset.name)
-    fun setLayoutMode(mode: LayoutMode) = updateSetting("layoutMode" to mode.name)
-    fun setJavascriptEnabled(enabled: Boolean) = updateSetting("javascriptEnabled" to enabled)
-    fun setDomStorageEnabled(enabled: Boolean) = updateSetting("domStorageEnabled" to enabled)
-    fun setDesktopModeEnabled(enabled: Boolean) = updateSetting("desktopModeEnabled" to enabled)
-    fun setBlockPopupsEnabled(enabled: Boolean) = updateSetting("blockPopupsEnabled" to enabled)
-    fun setHttpsOnlyEnabled(enabled: Boolean) = updateSetting("httpsOnlyEnabled" to enabled)
-    fun setSafeBrowsingEnabled(enabled: Boolean) = updateSetting("safeBrowsingEnabled" to enabled)
-    fun setAutoReloadEnabled(enabled: Boolean) = updateSetting("autoReloadEnabled" to enabled)
-    fun setFullScreenBrowserDefault(enabled: Boolean) = updateSetting("fullScreenBrowserDefault" to enabled)
+    fun setDarkMode(enabled: Boolean) = updateSetting { it.copy(darkModeEnabled = enabled) }
+    fun setAccentPreset(preset: AccentPreset) = updateSetting { it.copy(accentPreset = preset.name) }
+    fun setLayoutMode(mode: LayoutMode) = updateSetting { it.copy(layoutMode = mode.name) }
+    fun setJavascriptEnabled(enabled: Boolean) = updateSetting { it.copy(javascriptEnabled = enabled) }
+    fun setDomStorageEnabled(enabled: Boolean) = updateSetting { it.copy(domStorageEnabled = enabled) }
+    fun setDesktopModeEnabled(enabled: Boolean) = updateSetting { it.copy(desktopModeEnabled = enabled) }
+    fun setBlockPopupsEnabled(enabled: Boolean) = updateSetting { it.copy(blockPopupsEnabled = enabled) }
+    fun setHttpsOnlyEnabled(enabled: Boolean) = updateSetting { it.copy(httpsOnlyEnabled = enabled) }
+    fun setSafeBrowsingEnabled(enabled: Boolean) = updateSetting { it.copy(safeBrowsingEnabled = enabled) }
+    fun setAutoReloadEnabled(enabled: Boolean) = updateSetting { it.copy(autoReloadEnabled = enabled) }
+    fun setFullScreenBrowserDefault(enabled: Boolean) = updateSetting { it.copy(fullScreenBrowserDefault = enabled) }
+
+    fun setNotificationEmail(rawEmail: String, onDone: () -> Unit = {}) {
+        val clean = rawEmail.trim().lowercase(Locale.ENGLISH)
+        if (!Patterns.EMAIL_ADDRESS.matcher(clean).matches()) {
+            notify("Please enter a valid Gmail or email address.")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.updateSettings(userId) { it.copy(notificationEmail = clean) }
+            res.onSuccess {
+                notify("FormSubmit mail target saved: $clean")
+                onDone()
+            }.onFailure { err ->
+                notify(err.localizedMessage ?: "Failed to save FormSubmit email.")
+            }
+        }
+    }
 
     fun setDefaultHomeUrl(rawUrl: String, onDone: () -> Unit = {}) {
         when (val result = UrlValidator.validateAndNormalize(rawUrl)) {
             is UrlValidationResult.Invalid -> notify(result.reason)
             is UrlValidationResult.Valid -> {
                 viewModelScope.launch {
-                    val res = repository.updateSettings(mapOf("defaultHomeUrl" to result.normalizedUrl))
+                    val res = repository.updateSettings(userId) { it.copy(defaultHomeUrl = result.normalizedUrl) }
                     res.onSuccess {
                         notify("Default homepage saved")
                         onDone()
                     }.onFailure { err ->
-                        notify(err.toFriendlyFirestoreMessage("Failed to save homepage."))
+                        notify(err.localizedMessage ?: "Failed to save homepage.")
                     }
                 }
             }
         }
     }
 
-    private fun updateSetting(pair: Pair<String, Any>) {
+    private fun updateSetting(updater: (UserSettingsEntity) -> UserSettingsEntity) {
         viewModelScope.launch {
-            val res = repository.updateSettings(mapOf(pair))
+            val res = repository.updateSettings(userId, updater)
             res.onFailure { err ->
-                notify(err.toFriendlyFirestoreMessage("Failed to update setting."))
+                notify(err.localizedMessage ?: "Failed to update setting.")
             }
         }
     }

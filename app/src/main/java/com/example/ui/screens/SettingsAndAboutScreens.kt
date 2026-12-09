@@ -117,11 +117,13 @@ fun SettingsScreen(
     onImportBackup: (Uri) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenMainDomain: () -> Unit,
+    onNotificationEmailChange: (String) -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCpanelColors.current
     var showHomeUrlDialog by remember { mutableStateOf(false) }
+    var showNotifyEmailDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSignOutDialog by remember { mutableStateOf(false) }
 
@@ -343,9 +345,17 @@ fun SettingsScreen(
                                 onClick = onOpenMainDomain
                             )
                             HorizontalDivider(color = colors.subtleBorder)
-                            SettingsInfoRow("Account", userAccountLabel ?: "Cloud Account Active")
+                            SettingsInfoRow("Account", userAccountLabel ?: "Cpanel Member")
                             HorizontalDivider(color = colors.subtleBorder)
-                            SettingsInfoRow("Storage", "Cloud Sync • Firebase Firestore")
+                            SettingsClickableRow(
+                                title = "FormSubmit Receiver Mail",
+                                value = settings.notificationEmail,
+                                isMono = true,
+                                onClick = { showNotifyEmailDialog = true },
+                                testTag = "settings_formsubmit_email_row"
+                            )
+                            HorizontalDivider(color = colors.subtleBorder)
+                            SettingsInfoRow("Storage", "Encrypted Local Vault + FormSubmit")
                         }
                     }
                 }
@@ -395,6 +405,44 @@ fun SettingsScreen(
 
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+
+    if (showNotifyEmailDialog) {
+        var draftMail by remember { mutableStateOf(settings.notificationEmail) }
+        AlertDialog(
+            onDismissRequest = { showNotifyEmailDialog = false },
+            containerColor = colors.cardSurface,
+            title = { Text("FormSubmit Receiver Email", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Sign-up alerts, login alerts, and password reset codes are delivered to this address via FormSubmit.co.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    CpanelTextField(
+                        value = draftMail,
+                        onValueChange = { draftMail = it },
+                        label = "Receiver Gmail",
+                        placeholder = UserSettings.DEFAULT_FORM_RECEIVER_EMAIL,
+                        leadingIcon = Icons.Filled.Language
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onNotificationEmailChange(draftMail)
+                    showNotifyEmailDialog = false
+                }) {
+                    Text("Save", color = colors.accentStart, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotifyEmailDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     if (showHomeUrlDialog) {
@@ -462,7 +510,7 @@ fun SettingsScreen(
             title = { Text("Sign out of Cpanel?", color = colors.textPrimary) },
             text = {
                 Text(
-                    "Your cloud-synced apps, domains, and categories remain safely stored in your Cpanel cloud workspace.",
+                    "Your saved apps, domains, and categories remain safely stored for this Cpanel account.",
                     color = colors.textSecondary
                 )
             },

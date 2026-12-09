@@ -18,14 +18,20 @@
     <string name="nav_admin">Admin</string>
 
     <!-- Auth -->
-    <string name="auth_welcome_title">Sign Up &amp; Login</string>
-    <string name="auth_welcome_desc">Sign up with your Name &amp; Gmail once, then log in anytime using Gmail.</string>
+    <string name="auth_welcome_title">Cpanel Account</string>
+    <string name="auth_welcome_desc">Sign up with your Name, Mobile Number &amp; Gmail, log in anytime, or reset your password via Cpanel FormSubmit mail.</string>
     <string name="auth_mode_signup">Sign Up</string>
     <string name="auth_mode_login">Log In</string>
-    <string name="auth_gmail_signup_button">Sign Up with Gmail</string>
-    <string name="auth_gmail_login_button">Log In with Gmail</string>
+    <string name="auth_mode_forgot">Reset</string>
+    <string name="auth_signup_submit_button">Sign Up Now</string>
+    <string name="auth_login_submit_button">Log In</string>
+    <string name="auth_send_code_button">Send Reset Code</string>
+    <string name="auth_confirm_reset_button">Reset Password</string>
     <string name="auth_sign_out">Sign Out</string>
-    <string name="auth_name_label">Your Name</string>
+    <string name="auth_name_label">Full Name</string>
+    <string name="auth_phone_label">Mobile Number</string>
+    <string name="auth_gmail_label">Gmail Address</string>
+    <string name="auth_password_label">Password</string>
 
     <!-- Dashboard -->
     <string name="welcome_banner_title">Welcome Back!</string>

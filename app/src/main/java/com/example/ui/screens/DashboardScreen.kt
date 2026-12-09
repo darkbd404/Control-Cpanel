@@ -148,7 +148,7 @@ fun DashboardScreen(
     }
 
     val recentApps = remember(apps) {
-        apps.sortedByDescending { it.createdAt?.seconds ?: 0L }.take(5)
+        apps.sortedByDescending { it.createdAt }.take(5)
     }
 
     val totalLaunches = remember(apps) { apps.sumOf { it.openCount } }
@@ -604,7 +604,7 @@ fun DashboardScreen(
             }
         }
 
-        // 7. Error State Banner (if Firestore stream reported error)
+        // 7. Error State Banner (if database stream reported error)
         if (appsState is UiState.Error) {
             item(key = "apps_error") {
                 EmptyStateCard(
@@ -747,7 +747,7 @@ fun DashboardScreen(
             },
             text = {
                 Text(
-                    text = "Synced via Firebase Auth & Firestore. ${apps.size} app(s) and ${categories.size} category(ies) are active across your workspace.",
+                    text = "Local Control Vault active with FormSubmit mail alerts. ${apps.size} app(s) and ${categories.size} category(ies) are active in your workspace.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
