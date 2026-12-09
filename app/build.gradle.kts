@@ -1,4 +1,10 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 plugins {
   alias(libs.plugins.android.application)
@@ -79,6 +85,96 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+abstract class PrepareGoogleServicesTask : DefaultTask() {
+  @get:Internal
+  abstract val encFile: RegularFileProperty
+
+  @get:Internal
+  abstract val plainFile: RegularFileProperty
+
+  @get:Internal
+  abstract val markerFile: RegularFileProperty
+
+  @get:Optional
+  @get:Input
+  abstract val passphraseEnv: Property<String>
+
+  @TaskAction
+  fun execute() {
+    val plain = plainFile.get().asFile
+    val enc = encFile.get().asFile
+    val marker = markerFile.get().asFile
+    if (!plain.exists() && enc.exists()) {
+      val content = enc.readText(Charsets.UTF_8).trim()
+      val lines = content.lines()
+      require(lines.isNotEmpty() && lines.first().trim() == "CPGS1") {
+        "Invalid encrypted Firebase config header in ${enc.name}"
+      }
+      val b64Payload = lines.drop(1).joinToString("").replace(Regex("\\s+"), "")
+      val decoded = Base64.getDecoder().decode(b64Payload)
+      val iv = decoded.copyOfRange(0, 12)
+      val cipherBytes = decoded.copyOfRange(12, decoded.size)
+
+      val pass = passphraseEnv.orNull
+        ?.takeIf { it.isNotEmpty() }
+        ?: "cpanel.vkmrzx#salam864.shop!2026"
+      val salt = "cpanel-salam864-firebase-salt-v1".toByteArray(Charsets.UTF_8)
+      val keyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+      val keySpec = PBEKeySpec(pass.toCharArray(), salt, 65536, 256)
+      val keyBytes = keyFactory.generateSecret(keySpec).encoded
+      val aesKey = SecretKeySpec(keyBytes, "AES")
+
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(128, iv))
+      val plainBytes = cipher.doFinal(cipherBytes)
+
+      plain.writeBytes(plainBytes)
+      marker.parentFile.mkdirs()
+      marker.writeText("decrypted", Charsets.UTF_8)
+    }
+  }
+}
+
+abstract class CleanupGoogleServicesTask : DefaultTask() {
+  @get:Internal
+  abstract val plainFile: RegularFileProperty
+
+  @get:Internal
+  abstract val markerFile: RegularFileProperty
+
+  @TaskAction
+  fun execute() {
+    val marker = markerFile.get().asFile
+    val plain = plainFile.get().asFile
+    if (marker.exists()) {
+      if (plain.exists()) {
+        plain.delete()
+      }
+      marker.delete()
+    }
+  }
+}
+
+val prepareGoogleServicesConfig = tasks.register<PrepareGoogleServicesTask>("prepareGoogleServicesConfig") {
+  encFile.set(layout.projectDirectory.file("google-services.json.enc"))
+  plainFile.set(layout.projectDirectory.file("google-services.json"))
+  markerFile.set(layout.buildDirectory.file("tmp/google-services-decrypted.flag"))
+  passphraseEnv.set(providers.environmentVariable("FIREBASE_CONFIG_PASSPHRASE"))
+}
+
+val cleanupDecryptedGoogleServices = tasks.register<CleanupGoogleServicesTask>("cleanupDecryptedGoogleServices") {
+  plainFile.set(layout.projectDirectory.file("google-services.json"))
+  markerFile.set(layout.buildDirectory.file("tmp/google-services-decrypted.flag"))
+  mustRunAfter(tasks.matching { it.name.startsWith("process") && it.name.endsWith("GoogleServices") })
+}
+
+tasks.configureEach {
+  if (name.startsWith("process") && name.endsWith("GoogleServices")) {
+    dependsOn(prepareGoogleServicesConfig)
+    finalizedBy(cleanupDecryptedGoogleServices)
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

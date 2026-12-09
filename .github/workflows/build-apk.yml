@@ -101,15 +101,14 @@ jobs:
             echo "Copied root google-services.json into app/google-services.json."
           elif [ -f app/google-services.json ]; then
             echo "Using committed app/google-services.json."
+          elif [ -f app/google-services.json.enc ]; then
+            echo "Encrypted Firebase config detected (app/google-services.json.enc); Gradle will decrypt it automatically during build."
           else
             {
-              echo "### Missing app/google-services.json"
-              echo "Firebase Phone Auth & Firestore require \`app/google-services.json\`."
-              echo "Either:"
-              echo "1. Keep \`app/google-services.json\` committed in your repository, OR"
-              echo "2. Add a GitHub Actions Secret named \`GOOGLE_SERVICES_JSON\` (raw JSON) or \`GOOGLE_SERVICES_JSON_BASE64\`."
+              echo "### Missing Firebase Configuration"
+              echo "Neither \`app/google-services.json.enc\`, \`app/google-services.json\`, nor GitHub Secrets were found."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::app/google-services.json is missing! Commit app/google-services.json or set GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets."
+            echo "::error::Firebase configuration is missing! Keep app/google-services.json.enc in the repository or set GOOGLE_SERVICES_JSON_BASE64."
             exit 1
           fi
 
