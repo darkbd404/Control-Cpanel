@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -13,7 +14,9 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.MimeTypeMap
+import android.webkit.GeolocationPermissions
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ServiceWorkerController
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -127,11 +130,22 @@ import com.example.util.WebDownloadHelper
 import java.util.Locale
 import java.util.UUID
 
-private const val MOBILE_CHROME_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private fun resolveMobileChromeUserAgent(context: Context): String {
+    return try {
+        val raw = WebSettings.getDefaultUserAgent(context)
+        raw.replace("; wv", "")
+            .replace(Regex("Version/\\d+(?:\\.\\d+)*\\s*"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    } catch (_: Exception) {
+        "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+}
 
-private const val DESKTOP_CHROME_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+private fun resolveDesktopChromeUserAgent(mobileUa: String): String {
+    val chromeVer = Regex("Chrome/([0-9.]+)").find(mobileUa)?.groupValues?.getOrNull(1) ?: "131.0.0.0"
+    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -155,6 +169,9 @@ fun WebViewBrowserScreen(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
+    val mobileUa = remember(context) { resolveMobileChromeUserAgent(context) }
+    val desktopUa = remember(mobileUa) { resolveDesktopChromeUserAgent(mobileUa) }
+
     val homeUrl = remember(settings.defaultHomeUrl) {
         when (val v = UrlValidator.validateAndNormalize(settings.defaultHomeUrl)) {
             is UrlValidationResult.Valid -> v.normalizedUrl
@@ -163,6 +180,7 @@ fun WebViewBrowserScreen(
     }
 
     val tabs = remember { mutableStateListOf<BrowserTabState>() }
+    val approvedSslHosts = remember { mutableStateListOf<String>() }
     var activeTabId by remember { mutableStateOf("") }
     var showTabsSheet by remember { mutableStateOf(false) }
     var adBlockActive by remember(settings.adBlockEnabled) { mutableStateOf(settings.adBlockEnabled) }
@@ -191,9 +209,10 @@ fun WebViewBrowserScreen(
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* If denied, DownloadManager/in-app snackbar status still reports cleanly */ }
+    ) { /* Granted or denied gracefully */ }
 
     fun requestNotificationsIfNeeded() {
+        WebDownloadHelper.ensureNotificationChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !WebDownloadHelper.hasNotificationPermission(context)
         ) {
@@ -201,11 +220,28 @@ fun WebViewBrowserScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        requestNotificationsIfNeeded()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                ServiceWorkerController.getInstance().serviceWorkerWebSettings.apply {
+                    allowContentAccess = true
+                    allowFileAccess = false
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun configureCommonWebSettings(wv: WebView, desktop: Boolean) {
+        wv.setBackgroundColor(android.graphics.Color.WHITE)
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.settings.apply {
             javaScriptEnabled = settings.javascriptEnabled
             domStorageEnabled = settings.domStorageEnabled
             databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -225,7 +261,7 @@ fun WebViewBrowserScreen(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = settings.safeBrowsingEnabled
             }
-            userAgentString = if (desktop) DESKTOP_CHROME_USER_AGENT else MOBILE_CHROME_USER_AGENT
+            userAgentString = if (desktop) desktopUa else mobileUa
         }
         wv.setInitialScale(if (desktop) 50 else 0)
         CookieManager.getInstance().apply {
@@ -260,20 +296,37 @@ fun WebViewBrowserScreen(
     fun destroySingleTab(tab: BrowserTabState) {
         tab.pendingSslHandler?.cancel()
         tab.pendingSslHandler = null
-        tab.popupWebView?.let { pwv ->
-            pwv.stopLoading()
-            pwv.webChromeClient = null
-            (pwv.parent as? ViewGroup)?.removeView(pwv)
-            pwv.destroy()
-        }
-        tab.popupWebView = null
         tab.webView.stopLoading()
         tab.webView.webChromeClient = null
         (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
         tab.webView.destroy()
     }
 
-    fun createTab(title: String, targetUrl: String, makeActive: Boolean = true): BrowserTabState {
+    fun closeTabById(closingId: String) {
+        val idx = tabs.indexOfFirst { it.id == closingId }
+        if (idx < 0) return
+        val removed = tabs[idx]
+        if (tabs.size <= 1) {
+            onClose()
+            return
+        }
+        val openerId = removed.openerTabId
+        destroySingleTab(removed)
+        tabs.removeAt(idx)
+        if (activeTabId == closingId) {
+            val next = tabs.firstOrNull { it.id == openerId } ?: tabs[(idx - 1).coerceAtLeast(0)]
+            activeTabId = next.id
+            addressFieldValue = TextFieldValue(next.url, TextRange(0, next.url.length))
+        }
+    }
+
+    fun createTab(
+        title: String,
+        targetUrl: String,
+        makeActive: Boolean = true,
+        openerTabId: String? = null,
+        windowTransport: WebView.WebViewTransport? = null
+    ): BrowserTabState {
         val tabId = UUID.randomUUID().toString().take(8)
         val wv = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -281,12 +334,16 @@ fun WebViewBrowserScreen(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        val initialDisplayTitle = title.ifBlank {
+            if (targetUrl.isNotBlank()) UrlValidator.displayHost(targetUrl) else "Loading..."
+        }
         val tab = BrowserTabState(
             id = tabId,
             webView = wv,
-            initialTitle = title.ifBlank { UrlValidator.displayHost(targetUrl) },
+            initialTitle = initialDisplayTitle,
             initialUrl = targetUrl,
-            initialDesktopMode = settings.desktopModeEnabled
+            initialDesktopMode = settings.desktopModeEnabled,
+            openerTabId = openerTabId
         )
 
         configureCommonWebSettings(wv, tab.desktopMode)
@@ -309,19 +366,23 @@ fun WebViewBrowserScreen(
                         userAgent = ua ?: wv.settings.userAgentString,
                         contentDisposition = contentDisposition,
                         mimeType = mimeType,
+                        userApprovedSslHosts = approvedSslHosts.toSet(),
                         onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
                     )
                 }
                 url.startsWith("blob:", true) -> {
                     wv.evaluateJavascript(WebDownloadHelper.buildBlobFetchScript(url, guessed), null)
-                    onNotify("Preparing file download...")
                 }
                 url.startsWith("data:", true) -> {
-                    WebDownloadHelper.CpanelDownloadBridge(context) { msg ->
-                        mainHandler.post { onNotify(msg) }
-                    }.saveBase64Download(url, guessed, mimeType)
+                    WebDownloadHelper.saveDataUrlAsync(
+                        context = context,
+                        dataUrl = url,
+                        suggestedFilename = guessed,
+                        mimeType = mimeType,
+                        onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
+                    )
                 }
-                else -> onNotify("Unsupported download format.")
+                else -> onNotify("Unsupported download URL.")
             }
         }
 
@@ -346,11 +407,20 @@ fun WebViewBrowserScreen(
                 val uri = request?.url ?: return false
                 val urlStr = uri.toString()
 
-                if (urlStr.equals("about:blank", ignoreCase = true)) {
+                if (urlStr.equals("about:blank", true) ||
+                    urlStr.startsWith("data:", true) ||
+                    urlStr.startsWith("blob:", true)
+                ) {
                     return false
                 }
 
                 if (UrlValidator.isSafeWebNavigation(urlStr)) {
+                    if (adBlockActive && openerTabId != null && AdBlocker.isAdUrl(urlStr)) {
+                        mainHandler.post {
+                            closeTabById(tab.id)
+                        }
+                        return true
+                    }
                     val finalTarget = if (settings.httpsOnlyEnabled && urlStr.startsWith("http://", ignoreCase = true)) {
                         UrlValidator.upgradeToHttps(urlStr)
                     } else {
@@ -368,15 +438,23 @@ fun WebViewBrowserScreen(
                         .find(urlStr)?.groupValues?.getOrNull(1)?.let(Uri::decode)
                     if (UrlValidator.isSafeWebNavigation(fallback)) {
                         view?.loadUrl(fallback!!)
+                        return true
                     }
-                    return true
                 }
 
-                return true
+                return try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    true
+                } catch (_: Exception) {
+                    true
+                }
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 tab.isLoading = true
+                tab.errorState = null
                 if (!url.isNullOrBlank() && UrlValidator.isSafeWebNavigation(url)) {
                     tab.url = url
                     if (tab.id == activeTabId && !editingAddress) {
@@ -411,18 +489,27 @@ fun WebViewBrowserScreen(
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (request?.isForMainFrame == true) {
-                    val code = error?.errorCode ?: 0
-                    if (code == ERROR_UNSAFE_RESOURCE || code == -999) return
-                    tab.isLoading = false
-                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
-                        ?: "Could not connect to the server."
-                    tab.errorState = BrowserErrorState.LoadError(
-                        title = "Unable to Load Page",
-                        message = desc,
-                        failingUrl = request.url?.toString() ?: tab.url
-                    )
-                }
+                if (request?.isForMainFrame != true) return
+                val code = error?.errorCode ?: 0
+                // Ignore cancelled navigations/redirects or when content already rendered
+                if (code == ERROR_UNSAFE_RESOURCE || code == -999 || code == -3 || code == -1) return
+                val hasRenderedContent = (view?.contentHeight ?: 0) > 0 && tab.loadProgress > 25
+                if (hasRenderedContent) return
+
+                val isFatalNetworkError = code == ERROR_HOST_LOOKUP ||
+                    code == ERROR_CONNECT ||
+                    code == ERROR_TIMEOUT ||
+                    code == ERROR_IO
+                if (!isFatalNetworkError) return
+
+                tab.isLoading = false
+                val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Could not reach the server."
+                tab.errorState = BrowserErrorState.LoadError(
+                    title = "Connection Issue",
+                    message = desc,
+                    failingUrl = request.url?.toString() ?: tab.url
+                )
             }
 
             override fun onReceivedHttpError(
@@ -430,7 +517,7 @@ fun WebViewBrowserScreen(
                 request: WebResourceRequest?,
                 errorResponse: WebResourceResponse?
             ) {
-                // Intentionally never block HTTP 401/403 so cPanel, WHM, and SPAs always render cleanly.
+                // Intentionally never block HTTP status responses so cPanel, WHM, File Manager, and SPAs render cleanly.
             }
 
             override fun onReceivedSslError(
@@ -438,14 +525,26 @@ fun WebViewBrowserScreen(
                 handler: SslErrorHandler?,
                 error: SslError?
             ) {
+                val failingUrl = error?.url ?: tab.url
+                val displayHost = UrlValidator.displayHost(failingUrl).lowercase(Locale.ENGLISH)
+                val rawHost = try { Uri.parse(failingUrl).host?.lowercase(Locale.ENGLISH) } catch (_: Exception) { null }
+                if (displayHost in approvedSslHosts || (rawHost != null && rawHost in approvedSslHosts)) {
+                    handler?.proceed()
+                    return
+                }
                 tab.isLoading = false
                 tab.pendingSslHandler?.cancel()
                 tab.pendingSslHandler = handler
                 tab.errorState = BrowserErrorState.SslWarning(
-                    host = UrlValidator.displayHost(error?.url ?: tab.url),
-                    message = "The SSL certificate for ${UrlValidator.displayHost(error?.url ?: tab.url)} is self-signed or untrusted. Proceed only if you trust this server or IP.",
-                    failingUrl = error?.url ?: tab.url
+                    host = displayHost,
+                    message = "The SSL certificate for $displayHost is self-signed or untrusted. Proceed only if you trust this server or IP.",
+                    failingUrl = failingUrl
                 )
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                tab.webView.reload()
+                return true
             }
         }
 
@@ -462,7 +561,8 @@ fun WebViewBrowserScreen(
                 }
             }
 
-            // Real multi-window popup support so Google OAuth / website sign-ups with window.opener.postMessage succeed!
+            // Open target="_blank" and window.open() as REAL FULL BROWSER TABS (no cramped black popup box!)
+            // Preserves window.opener & window.opener.postMessage for OAuth, AND renders cPanel File Manager full-screen!
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -470,103 +570,28 @@ fun WebViewBrowserScreen(
                 resultMsg: Message?
             ): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val popupWv = WebView(context).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-                configureCommonWebSettings(popupWv, tab.desktopMode)
-
-                popupWv.webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        v: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        if (adBlockActive && request != null && !request.isForMainFrame) {
-                            if (AdBlocker.isAdUri(request.url)) {
-                                mainHandler.post { tab.blockedAdsCount += 1 }
-                                return AdBlocker.emptyResponse()
-                            }
-                        }
-                        return super.shouldInterceptRequest(v, request)
-                    }
-
-                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                        val pUrl = req?.url?.toString() ?: return false
-                        if (adBlockActive && AdBlocker.isAdUrl(pUrl)) {
-                            mainHandler.post {
-                                tab.blockedAdsCount += 1
-                                tab.popupWebView?.destroy()
-                                tab.popupWebView = null
-                            }
-                            return true
-                        }
-                        if (pUrl.equals("about:blank", true) || UrlValidator.isSafeWebNavigation(pUrl)) {
-                            return false
-                        }
-                        return true
-                    }
-
-                    override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
-                        if (!url.isNullOrBlank() && !url.equals("about:blank", true)) {
-                            tab.popupUrl = url
-                            if (adBlockActive && AdBlocker.isAdUrl(url)) {
-                                tab.blockedAdsCount += 1
-                                v?.stopLoading()
-                                v?.destroy()
-                                tab.popupWebView = null
-                            }
-                        }
-                    }
-
-                    override fun onPageFinished(v: WebView?, url: String?) {
-                        CookieManager.getInstance().flush()
-                        if (!url.isNullOrBlank() && !url.equals("about:blank", true)) {
-                            tab.popupUrl = url
-                        }
-                    }
-                }
-
-                popupWv.webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(v: WebView?, newProgress: Int) {
-                        tab.popupProgress = newProgress
-                    }
-
-                    override fun onReceivedTitle(v: WebView?, title: String?) {
-                        val clean = title?.trim()
-                        if (!clean.isNullOrBlank() && clean != "about:blank") {
-                            tab.popupTitle = clean
-                        }
-                    }
-
-                    override fun onCloseWindow(window: WebView?) {
-                        (window?.parent as? ViewGroup)?.removeView(window)
-                        window?.stopLoading()
-                        window?.destroy()
-                        if (tab.popupWebView === window) {
-                            tab.popupWebView = null
-                        }
-                        CookieManager.getInstance().flush()
-                    }
-                }
-
-                tab.popupWebView = popupWv
-                tab.popupTitle = "Sign-In Verification"
-                tab.popupUrl = ""
-                tab.popupProgress = 10
-                transport.webView = popupWv
+                createTab(
+                    title = "New Tab",
+                    targetUrl = "",
+                    makeActive = true,
+                    openerTabId = tab.id,
+                    windowTransport = transport
+                )
                 resultMsg.sendToTarget()
                 return true
             }
 
             override fun onCloseWindow(window: WebView?) {
-                if (tab.popupWebView === window) {
-                    (window?.parent as? ViewGroup)?.removeView(window)
-                    window?.stopLoading()
-                    window?.destroy()
-                    tab.popupWebView = null
-                }
+                val closing = tabs.firstOrNull { it.webView === window } ?: return
+                closeTabById(closing.id)
+                CookieManager.getInstance().flush()
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, false, false)
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -603,7 +628,12 @@ fun WebViewBrowserScreen(
             }
         }
 
-        wv.loadUrl(targetUrl)
+        if (windowTransport != null) {
+            windowTransport.webView = wv
+        } else if (targetUrl.isNotBlank()) {
+            wv.loadUrl(targetUrl)
+        }
+
         tabs.add(tab)
         if (makeActive) {
             activeTabId = tab.id
@@ -675,7 +705,7 @@ fun WebViewBrowserScreen(
         val adjusted = if (enabled && target.contains("://m.", ignoreCase = true)) {
             target.replaceFirst("://m.", "://www.", ignoreCase = true)
         } else target
-        if (adjusted != target) {
+        if (adjusted != target && adjusted.isNotBlank()) {
             activeTab.webView.loadUrl(adjusted)
         } else {
             activeTab.webView.reload()
@@ -695,17 +725,6 @@ fun WebViewBrowserScreen(
     BackHandler {
         when {
             showTabsSheet -> showTabsSheet = false
-            activeTab.popupWebView != null -> {
-                val pwv = activeTab.popupWebView
-                if (pwv?.canGoBack() == true) {
-                    pwv.goBack()
-                } else {
-                    (pwv?.parent as? ViewGroup)?.removeView(pwv)
-                    pwv?.stopLoading()
-                    pwv?.destroy()
-                    activeTab.popupWebView = null
-                }
-            }
             customVideoView != null -> {
                 customVideoCallback?.onCustomViewHidden()
                 customVideoView = null
@@ -720,14 +739,7 @@ fun WebViewBrowserScreen(
                 activeTab.errorState = null
                 activeTab.webView.goBack()
             }
-            tabs.size > 1 -> {
-                val idx = tabs.indexOfFirst { it.id == activeTab.id }
-                destroySingleTab(activeTab)
-                tabs.removeAt(idx)
-                val next = tabs[(idx - 1).coerceAtLeast(0)]
-                activeTabId = next.id
-                addressFieldValue = TextFieldValue(next.url, TextRange(0, next.url.length))
-            }
+            tabs.size > 1 -> closeTabById(activeTab.id)
             fullScreen -> fullScreen = false
             else -> onClose()
         }
@@ -869,7 +881,7 @@ fun WebViewBrowserScreen(
                                         }
                                     }
                                     Text(
-                                        text = activeTab.url,
+                                        text = activeTab.url.ifBlank { "Loading..." },
                                         fontFamily = MonoFontFamily,
                                         fontSize = 10.sp,
                                         color = colors.textMuted,
@@ -997,7 +1009,7 @@ fun WebViewBrowserScreen(
                 }
             }
 
-            // Center WebView Container (hot-swaps live Tab WebViews without destroying state)
+            // Center WebView Container (hot-swaps live Tab WebViews without losing state)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1029,22 +1041,6 @@ fun WebViewBrowserScreen(
                         }
                     }
                 )
-
-                // Child OAuth / Sign-In Popup Overlay (preserves window.opener.postMessage!)
-                activeTab.popupWebView?.let { pwv ->
-                    BrowserOAuthPopupOverlay(
-                        popupWebView = pwv,
-                        title = activeTab.popupTitle,
-                        url = activeTab.popupUrl,
-                        progress = activeTab.popupProgress,
-                        onClosePopup = {
-                            (pwv.parent as? ViewGroup)?.removeView(pwv)
-                            pwv.stopLoading()
-                            pwv.destroy()
-                            activeTab.popupWebView = null
-                        }
-                    )
-                }
 
                 // Error / SSL Prompt Overlay
                 activeTab.errorState?.let { err ->
@@ -1118,6 +1114,14 @@ fun WebViewBrowserScreen(
                                         text = "Proceed to Site Anyway",
                                         icon = Icons.Filled.Security,
                                         onClick = {
+                                            val displayHost = UrlValidator.displayHost(err.failingUrl).lowercase(Locale.ENGLISH)
+                                            if (displayHost !in approvedSslHosts) approvedSslHosts.add(displayHost)
+                                            try {
+                                                Uri.parse(err.failingUrl).host?.lowercase(Locale.ENGLISH)?.let { rawH ->
+                                                    if (rawH !in approvedSslHosts) approvedSslHosts.add(rawH)
+                                                }
+                                            } catch (_: Exception) {
+                                            }
                                             activeTab.pendingSslHandler?.proceed()
                                             activeTab.pendingSslHandler = null
                                             activeTab.errorState = null
@@ -1307,21 +1311,9 @@ fun WebViewBrowserScreen(
                     showTabsSheet = false
                 },
                 onCloseTab = { closingId ->
+                    closeTabById(closingId)
                     if (tabs.size <= 1) {
                         showTabsSheet = false
-                        onClose()
-                    } else {
-                        val idx = tabs.indexOfFirst { it.id == closingId }
-                        if (idx >= 0) {
-                            val removed = tabs[idx]
-                            destroySingleTab(removed)
-                            tabs.removeAt(idx)
-                            if (activeTabId == closingId) {
-                                val next = tabs[(idx - 1).coerceAtLeast(0)]
-                                activeTabId = next.id
-                                addressFieldValue = TextFieldValue(next.url, TextRange(0, next.url.length))
-                            }
-                        }
                     }
                 },
                 onNewTab = { title, url ->
@@ -1390,19 +1382,10 @@ fun WebViewBrowserScreen(
 
 private fun resolveAcceptMimeTypes(rawTypes: Array<String>?): Array<String> {
     if (rawTypes.isNullOrEmpty()) return arrayOf("*/*")
-    val resolved = rawTypes.flatMap { entry ->
-        entry.split(',').map { it.trim() }
-    }.mapNotNull { token ->
-        when {
-            token.isBlank() -> null
-            token == "*/*" -> "*/*"
-            token.contains('/') -> token
-            token.startsWith('.') -> {
-                val ext = token.removePrefix(".").lowercase(Locale.ENGLISH)
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            }
-            else -> null
-        }
-    }.distinct()
-    return if (resolved.isEmpty() || "*/*" in resolved) arrayOf("*/*") else resolved.toTypedArray()
+    val tokens = rawTypes.flatMap { it.split(',') }.map { it.trim().lowercase(Locale.ENGLISH) }.filter { it.isNotBlank() }
+    if (tokens.isEmpty() || "*/*" in tokens) return arrayOf("*/*")
+    if (tokens.all { it.startsWith("image/") }) return arrayOf("image/*")
+    if (tokens.all { it.startsWith("video/") }) return arrayOf("video/*")
+    if (tokens.all { it.startsWith("audio/") }) return arrayOf("audio/*")
+    return arrayOf("*/*")
 }

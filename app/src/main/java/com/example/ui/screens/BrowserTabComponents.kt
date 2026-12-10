@@ -1,13 +1,10 @@
 package com.example.ui.screens
 
-import android.view.ViewGroup
 import android.webkit.SslErrorHandler
 import android.webkit.WebView
-import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +31,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Icon
@@ -57,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.ManagedApp
 import com.example.ui.components.ManagedAppIcon
 import com.example.ui.theme.LocalCpanelColors
@@ -74,7 +69,8 @@ class BrowserTabState(
     val webView: WebView,
     initialTitle: String,
     initialUrl: String,
-    initialDesktopMode: Boolean
+    initialDesktopMode: Boolean,
+    val openerTabId: String? = null
 ) {
     var title by mutableStateOf(initialTitle)
     var url by mutableStateOf(initialUrl)
@@ -86,11 +82,6 @@ class BrowserTabState(
     var blockedAdsCount by mutableIntStateOf(0)
     var errorState by mutableStateOf<BrowserErrorState?>(null)
     var pendingSslHandler: SslErrorHandler? = null
-
-    var popupWebView by mutableStateOf<WebView?>(null)
-    var popupTitle by mutableStateOf("Account Verification")
-    var popupUrl by mutableStateOf("")
-    var popupProgress by mutableIntStateOf(0)
 }
 
 @Composable
@@ -189,119 +180,6 @@ private fun LinkQuickPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-fun BrowserOAuthPopupOverlay(
-    popupWebView: WebView,
-    title: String,
-    url: String,
-    progress: Int,
-    onClosePopup: () -> Unit
-) {
-    val colors = LocalCpanelColors.current
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(10.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.cardSurface,
-            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.navBarBg)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = colors.onlineGreen,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title.ifBlank { "Sign-In Verification" },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (url.isNotBlank()) {
-                            Text(
-                                text = UrlValidator.displayHost(url),
-                                fontFamily = MonoFontFamily,
-                                fontSize = 10.sp,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onClosePopup,
-                        modifier = Modifier.size(36.dp).testTag("webview_close_popup_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close login window",
-                            tint = colors.textPrimary
-                        )
-                    }
-                }
-                if (progress in 1..99) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .background(colors.subtleBorder)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progress / 100f)
-                                .height(3.dp)
-                                .background(colors.primaryButtonBrush)
-                        )
-                    }
-                }
-                AndroidView(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(Color.White),
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    update = { container ->
-                        if (container.childCount != 1 || container.getChildAt(0) !== popupWebView) {
-                            (popupWebView.parent as? ViewGroup)?.removeView(popupWebView)
-                            container.removeAllViews()
-                            container.addView(
-                                popupWebView,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            )
-                        }
-                    }
-                )
-            }
         }
     }
 }
@@ -519,7 +397,7 @@ fun BrowserTabsSwitcherSheet(
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = tab.url,
+                                    text = tab.url.ifBlank { "Loading..." },
                                     fontFamily = MonoFontFamily,
                                     fontSize = 11.sp,
                                     color = colors.textMuted,

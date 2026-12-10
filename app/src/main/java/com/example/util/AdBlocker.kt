@@ -7,15 +7,17 @@ import java.util.Locale
 
 object AdBlocker {
 
-    private val authAndCoreAllowHosts = setOf(
-        "accounts.google.com",
-        "apis.google.com",
-        "oauth2.googleapis.com",
-        "www.googleapis.com",
+    // Core app, auth, AI, hosting, and CDN hosts that must NEVER be blocked
+    private val coreAllowHosts = setOf(
+        "google.com",
+        "googleapis.com",
         "gstatic.com",
         "googleusercontent.com",
+        "youtube.com",
+        "ytimg.com",
         "appleid.apple.com",
         "github.com",
+        "githubusercontent.com",
         "login.microsoftonline.com",
         "auth0.com",
         "clerk.com",
@@ -24,8 +26,15 @@ object AdBlocker {
         "firebaseapp.com",
         "recaptcha.net",
         "hcaptcha.com",
-        "challenges.cloudflare.com",
-        "infinall.ai"
+        "cloudflare.com",
+        "cloudflareinsights.com",
+        "jsdelivr.net",
+        "unpkg.com",
+        "cdnjs.cloudflare.com",
+        "vercel.app",
+        "netlify.app",
+        "infinall.ai",
+        "salam864.shop"
     )
 
     private val adDomainSuffixes = setOf(
@@ -36,7 +45,6 @@ object AdBlocker {
         "pagead2.googlesyndication.com",
         "tpc.googlesyndication.com",
         "amazon-adsystem.com",
-        "adsystem.com",
         "adnxs.com",
         "criteo.com",
         "criteo.net",
@@ -65,7 +73,6 @@ object AdBlocker {
         "juicyads.com",
         "moatads.com",
         "serving-sys.com",
-        "advertising.com",
         "adsrvr.org",
         "2mdn.net",
         "scorecardresearch.com",
@@ -99,16 +106,6 @@ object AdBlocker {
         "chartboost.com"
     )
 
-    private val adPathHints = listOf(
-        "/pagead/",
-        "adsbygoogle.js",
-        "/show_ads.js",
-        "/popunder",
-        "/ads/adunit",
-        "/adserver/",
-        "/prebid"
-    )
-
     fun isAdUrl(rawUrl: String?): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         return try {
@@ -124,20 +121,16 @@ object AdBlocker {
         if (scheme != "http" && scheme != "https") return false
         val host = uri.host?.lowercase(Locale.ENGLISH)?.trimEnd('.') ?: return false
 
-        if (matchesDomainSuffix(host, authAndCoreAllowHosts)) {
-            return false
-        }
-
+        // Explicit ad networks are checked first only against known ad suffixes
         if (matchesDomainSuffix(host, adDomainSuffixes)) {
             return true
         }
 
-        if (host.startsWith("ads.") || host.startsWith("ad.") || host.startsWith("adserver.") || host.startsWith("pop.")) {
-            return true
+        if (matchesDomainSuffix(host, coreAllowHosts)) {
+            return false
         }
 
-        val fullLower = (uri.encodedPath ?: "").lowercase(Locale.ENGLISH)
-        return adPathHints.any { fullLower.contains(it) }
+        return false
     }
 
     fun emptyResponse(): WebResourceResponse =
