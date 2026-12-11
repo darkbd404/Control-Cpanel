@@ -371,12 +371,29 @@ fun WebViewBrowserScreen(
                         userAgent = ua ?: wv.settings.userAgentString,
                         contentDisposition = contentDisposition,
                         mimeType = mimeType,
+                        pageReferer = tab.url,
                         userApprovedSslHosts = approvedSslHosts.toSet(),
+                        onFallbackWebFetch = { fallbackUrl, fallbackName ->
+                            mainHandler.post {
+                                if (settings.javascriptEnabled) {
+                                    wv.evaluateJavascript(
+                                        WebDownloadHelper.buildBlobFetchScript(fallbackUrl, fallbackName),
+                                        null
+                                    )
+                                } else {
+                                    onNotify("Download error: script required for protected download.")
+                                }
+                            }
+                        },
                         onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
                     )
                 }
                 url.startsWith("blob:", true) -> {
-                    wv.evaluateJavascript(WebDownloadHelper.buildBlobFetchScript(url, guessed), null)
+                    if (settings.javascriptEnabled) {
+                        wv.evaluateJavascript(WebDownloadHelper.buildBlobFetchScript(url, guessed), null)
+                    } else {
+                        onNotify("Enable JavaScript in Settings to export blob downloads.")
+                    }
                 }
                 url.startsWith("data:", true) -> {
                     WebDownloadHelper.saveDataUrlAsync(
@@ -388,6 +405,9 @@ fun WebViewBrowserScreen(
                     )
                 }
                 else -> onNotify("Unsupported download URL.")
+            }
+            if (tab.openerTabId != null && tab.url.isBlank() && !wv.canGoBack() && tabs.size > 1) {
+                mainHandler.post { closeTabById(tab.id) }
             }
         }
 
@@ -468,6 +488,9 @@ fun WebViewBrowserScreen(
                 }
                 tab.canGoBack = view?.canGoBack() == true
                 tab.canGoForward = view?.canGoForward() == true
+                if (settings.javascriptEnabled) {
+                    view?.evaluateJavascript(WebDownloadHelper.buildBlobInterceptorInitScript(), null)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -487,6 +510,9 @@ fun WebViewBrowserScreen(
                 tab.canGoBack = view?.canGoBack() == true
                 tab.canGoForward = view?.canGoForward() == true
                 injectViewportScript(view, tab.desktopMode)
+                if (settings.javascriptEnabled) {
+                    view?.evaluateJavascript(WebDownloadHelper.buildBlobInterceptorInitScript(), null)
+                }
             }
 
             override fun onReceivedError(

@@ -34,6 +34,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.URLDecoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
@@ -47,8 +48,8 @@ import javax.net.ssl.X509TrustManager
 object WebDownloadHelper {
     private const val CHANNEL_ID = "cpanel_downloads_v2"
     private const val CHANNEL_NAME = "Cpanel Downloads"
-    private const val MAX_BASE64_LENGTH = 50_000_000
-    private const val DEDUPE_WINDOW_MS = 3_000L
+    private const val MAX_BASE64_LENGTH = 55_000_000
+    private const val DEDUPE_WINDOW_MS = 2_500L
 
     private val nextNotificationId = AtomicInteger(5200)
     private val recentDownloadTimestamps = ConcurrentHashMap<String, Long>()
@@ -58,8 +59,8 @@ object WebDownloadHelper {
         OkHttpClient.Builder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(25, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
             .build()
     }
 
@@ -110,7 +111,6 @@ object WebDownloadHelper {
 
     private fun shouldAcceptDownload(dedupeKey: String): Boolean {
         val now = System.currentTimeMillis()
-        // Prune stale keys opportunistically
         if (recentDownloadTimestamps.size > 40) {
             recentDownloadTimestamps.entries.removeIf { now - it.value > DEDUPE_WINDOW_MS * 2 }
         }
@@ -130,7 +130,9 @@ object WebDownloadHelper {
         userAgent: String?,
         contentDisposition: String?,
         mimeType: String?,
+        pageReferer: String? = null,
         userApprovedSslHosts: Set<String> = emptySet(),
+        onFallbackWebFetch: ((url: String, suggestedFilename: String) -> Unit)? = null,
         onStatusMessage: (String) -> Unit
     ) {
         val appContext = context.applicationContext
@@ -146,7 +148,7 @@ object WebDownloadHelper {
             return
         }
 
-        val initialGuess = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val initialGuess = extractFilename(url, contentDisposition, mimeType)
         val dedupeKey = "http|$url|${contentDisposition.orEmpty()}"
         if (!shouldAcceptDownload(dedupeKey)) {
             return
@@ -173,24 +175,29 @@ object WebDownloadHelper {
                 if (!userAgent.isNullOrBlank()) {
                     requestBuilder.header("User-Agent", userAgent)
                 }
-                if (!uri.scheme.isNullOrBlank() && !uri.authority.isNullOrBlank()) {
-                    requestBuilder.header("Referer", "${uri.scheme}://${uri.authority}/")
+                val refererHeader = pageReferer?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    ?: if (!uri.scheme.isNullOrBlank() && !uri.authority.isNullOrBlank()) "${uri.scheme}://${uri.authority}/" else null
+                if (refererHeader != null) {
+                    requestBuilder.header("Referer", refererHeader)
                 }
 
                 client.newCall(requestBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful) {
+                        if ((response.code == 401 || response.code == 403 || response.code == 407) && onFallbackWebFetch != null) {
+                            cancelNotification(appContext, notifId)
+                            onFallbackWebFetch(url, initialName)
+                            return@launch
+                        }
                         throw IllegalStateException("Server returned HTTP ${response.code}")
                     }
                     val body = response.body ?: throw IllegalStateException("Empty download response")
                     val serverDisposition = response.header("Content-Disposition") ?: contentDisposition
-                    val serverMime = response.header("Content-Type")
-                        ?.substringBefore(';')
-                        ?.trim()
-                        ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-                        ?: mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-                        ?: "application/octet-stream"
+                    val serverMime = normalizeMime(
+                        response.header("Content-Type"),
+                        mimeType
+                    )
 
-                    val guessedFinal = URLUtil.guessFileName(
+                    val guessedFinal = extractFilename(
                         response.request.url.toString(),
                         serverDisposition,
                         serverMime
@@ -221,36 +228,127 @@ object WebDownloadHelper {
                     onStatusMessage("Downloaded $safeName")
                 }
             } catch (e: Exception) {
-                postFailedNotification(appContext, notifId, initialName)
-                onStatusMessage(e.localizedMessage ?: "Download failed.")
+                if (onFallbackWebFetch != null && e !is IllegalStateException) {
+                    cancelNotification(appContext, notifId)
+                    onFallbackWebFetch(url, initialName)
+                } else {
+                    postFailedNotification(appContext, notifId, initialName)
+                    onStatusMessage("Download error: ${e.localizedMessage ?: "Failed"}")
+                }
             }
         }
     }
 
-    fun buildBlobFetchScript(blobUrl: String, suggestedFilename: String?): String {
-        val quotedUrl = JSONObject.quote(blobUrl)
-        val quotedName = JSONObject.quote(suggestedFilename ?: "")
+    /**
+     * Captures blobs created by URL.createObjectURL() and <a download> filenames
+     * before frameworks immediately call URL.revokeObjectURL().
+     */
+    fun buildBlobInterceptorInitScript(): String {
+        return """
+            (function() {
+                if (window.__cpanelBlobShimInstalled) return;
+                window.__cpanelBlobShimInstalled = true;
+                window.__cpanelBlobs = Object.create(null);
+                window.__cpanelBlobOrder = [];
+                window.__cpanelDownloadNames = Object.create(null);
+
+                var origCreate = URL.createObjectURL;
+                if (typeof origCreate === 'function') {
+                    URL.createObjectURL = function(obj) {
+                        var url = origCreate.apply(this, arguments);
+                        try {
+                            if (obj && typeof obj.size === 'number' && typeof url === 'string' && url.indexOf('blob:') === 0) {
+                                window.__cpanelBlobs[url] = obj;
+                                window.__cpanelBlobOrder.push(url);
+                                if (window.__cpanelBlobOrder.length > 14) {
+                                    var oldUrl = window.__cpanelBlobOrder.shift();
+                                    delete window.__cpanelBlobs[oldUrl];
+                                }
+                            }
+                        } catch (e) {}
+                        return url;
+                    };
+                }
+
+                var origRevoke = URL.revokeObjectURL;
+                if (typeof origRevoke === 'function') {
+                    URL.revokeObjectURL = function(url) {
+                        setTimeout(function() {
+                            try {
+                                if (window.__cpanelBlobs) delete window.__cpanelBlobs[url];
+                                origRevoke.call(URL, url);
+                            } catch (e) {}
+                        }, 15000);
+                    };
+                }
+
+                document.addEventListener('click', function(ev) {
+                    try {
+                        var anchor = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+                        if (anchor && anchor.href && anchor.download) {
+                            window.__cpanelDownloadNames[anchor.href] = anchor.download;
+                        }
+                    } catch (e) {}
+                }, true);
+
+                var origAnchorClick = HTMLAnchorElement && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click;
+                if (typeof origAnchorClick === 'function') {
+                    HTMLAnchorElement.prototype.click = function() {
+                        try {
+                            if (this.href && this.download) {
+                                window.__cpanelDownloadNames[this.href] = this.download;
+                            }
+                        } catch (e) {}
+                        return origAnchorClick.apply(this, arguments);
+                    };
+                }
+            })();
+        """.trimIndent()
+    }
+
+    fun buildBlobFetchScript(targetUrl: String, suggestedFilename: String?): String {
+        val cleanSuggested = suggestedFilename
+            ?.takeIf { !it.equals("downloadfile.bin", ignoreCase = true) }
+            .orEmpty()
+        val quotedUrl = JSONObject.quote(targetUrl)
+        val quotedName = JSONObject.quote(cleanSuggested)
         return """
             (function() {
                 try {
-                    fetch($quotedUrl)
+                    var target = $quotedUrl;
+                    var resolvedName = (window.__cpanelDownloadNames && window.__cpanelDownloadNames[target]) || $quotedName;
+                    var sendBlob = function(blob) {
+                        var reader = new FileReader();
+                        reader.onloadend = function() {
+                            if (window.CpanelDownloader && reader.result) {
+                                window.CpanelDownloader.saveBase64Download(
+                                    String(reader.result),
+                                    resolvedName || '',
+                                    blob.type || 'application/octet-stream'
+                                );
+                            }
+                        };
+                        reader.readAsDataURL(blob);
+                    };
+
+                    if (window.__cpanelBlobs && window.__cpanelBlobs[target]) {
+                        sendBlob(window.__cpanelBlobs[target]);
+                        return;
+                    }
+
+                    fetch(target, { credentials: 'include' })
                         .then(function(resp) {
                             if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                            if (!resolvedName || resolvedName === 'downloadfile.bin') {
+                                var cd = resp.headers.get('content-disposition');
+                                if (cd) {
+                                    var m = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)/i);
+                                    if (m && m[1]) resolvedName = decodeURIComponent(m[1]);
+                                }
+                            }
                             return resp.blob();
                         })
-                        .then(function(blob) {
-                            var reader = new FileReader();
-                            reader.onloadend = function() {
-                                if (window.CpanelDownloader && reader.result) {
-                                    window.CpanelDownloader.saveBase64Download(
-                                        String(reader.result),
-                                        $quotedName,
-                                        blob.type || 'application/octet-stream'
-                                    );
-                                }
-                            };
-                            reader.readAsDataURL(blob);
-                        })
+                        .then(sendBlob)
                         .catch(function(err) {
                             if (window.CpanelDownloader) {
                                 window.CpanelDownloader.reportDownloadError(String(err));
@@ -299,7 +397,7 @@ object WebDownloadHelper {
 
         try {
             val commaIdx = dataUrl.indexOf(',')
-            if (commaIdx <= 0 || commaIdx >= dataUrl.length - 1) {
+            if (commaIdx <= 0 || commaIdx > dataUrl.length - 1) {
                 onStatusMessage("Invalid downloadable data URL.")
                 return
             }
@@ -307,16 +405,18 @@ object WebDownloadHelper {
             val header = dataUrl.substring(0, commaIdx)
             val payload = dataUrl.substring(commaIdx + 1)
             if (payload.length > MAX_BASE64_LENGTH) {
-                onStatusMessage("File exceeds 36 MB in-memory export limit.")
+                onStatusMessage("File exceeds 40 MB in-memory export limit.")
                 return
             }
 
             val headerMime = header.removePrefix("data:").substringBefore(';').trim().takeIf { it.contains('/') }
-            val effectiveMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-                ?: headerMime
-                ?: "application/octet-stream"
+            val effectiveMime = normalizeMime(mimeType, headerMime)
 
-            val safeName = sanitizeFilename(suggestedFilename ?: "cpanel-download", effectiveMime)
+            val rawSuggested = suggestedFilename?.takeIf {
+                it.isNotBlank() && !it.equals("downloadfile.bin", ignoreCase = true)
+            } ?: "cpanel_file_${System.currentTimeMillis()}"
+            val safeName = sanitizeFilename(rawSuggested, effectiveMime)
+            onStatusMessage("Downloading $safeName...")
             postProgressNotification(context, notifId, safeName, 0, indeterminate = true)
 
             val bytes = if (header.contains(";base64", ignoreCase = true)) {
@@ -338,7 +438,7 @@ object WebDownloadHelper {
             onStatusMessage("Downloaded $safeName")
         } catch (e: Exception) {
             postFailedNotification(context, notifId, suggestedFilename ?: "Download")
-            onStatusMessage(e.localizedMessage ?: "Download failed.")
+            onStatusMessage("Download error: ${e.localizedMessage ?: "Failed"}")
         }
     }
 
@@ -356,83 +456,128 @@ object WebDownloadHelper {
         var lastUpdateMs = 0L
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val safeMime = mimeType.ifBlank { "application/octet-stream" }
+            val uniqueDisplayName = buildUniqueDisplayName(fileName)
+
+            val itemUri = insertMediaStoreDownload(resolver, uniqueDisplayName, safeMime)
+                ?: insertMediaStoreDownload(resolver, "${System.currentTimeMillis()}_$uniqueDisplayName", "application/octet-stream")
+
+            if (itemUri != null) {
+                val outStream = try {
+                    resolver.openOutputStream(itemUri)
+                } catch (_: Exception) {
+                    null
+                }
+                if (outStream != null) {
+                    try {
+                        outStream.use { out ->
+                            inputStream.use { input ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    out.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (totalBytes > 0L) {
+                                        val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                        if (pct != lastNotifiedPct && now - lastUpdateMs > 300L) {
+                                            lastNotifiedPct = pct
+                                            lastUpdateMs = now
+                                            onProgressPercent(pct)
+                                        }
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+
+                        val doneValues = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        resolver.update(itemUri, doneValues, null, null)
+                        return downloaded to itemUri
+                    } catch (t: Throwable) {
+                        try {
+                            resolver.delete(itemUri, null, null)
+                        } catch (_: Exception) {
+                        }
+                        throw t
+                    }
+                } else {
+                    try {
+                        resolver.delete(itemUri, null, null)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        // Legacy API (<29) OR fallback app-scoped Downloads directory
+        val canWritePublic = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        val dir = if (canWritePublic) {
+            @Suppress("DEPRECATION")
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        } else {
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        }
+        dir?.mkdirs()
+        val outFile = uniqueFile(dir, fileName)
+        FileOutputStream(outFile).use { fos ->
+            inputStream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    fos.write(buffer, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    if (totalBytes > 0L) {
+                        val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        if (pct != lastNotifiedPct && now - lastUpdateMs > 300L) {
+                            lastNotifiedPct = pct
+                            lastUpdateMs = now
+                            onProgressPercent(pct)
+                        }
+                    }
+                }
+                fos.flush()
+            }
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+        return downloaded to null
+    }
+
+    private fun insertMediaStoreDownload(
+        resolver: android.content.ContentResolver,
+        displayName: String,
+        mimeType: String
+    ): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not create file in Downloads.")
-            try {
-                resolver.openOutputStream(itemUri)?.use { out ->
-                    inputStream.use { input ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            out.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (totalBytes > 0L) {
-                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastNotifiedPct && now - lastUpdateMs > 300L) {
-                                    lastNotifiedPct = pct
-                                    lastUpdateMs = now
-                                    onProgressPercent(pct)
-                                }
-                            }
-                        }
-                        out.flush()
-                    }
-                } ?: throw IllegalStateException("Could not write download output.")
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(itemUri, values, null, null)
-                return downloaded to itemUri
-            } catch (t: Throwable) {
-                try {
-                    resolver.delete(itemUri, null, null)
-                } catch (_: Exception) {
-                }
-                throw t
-            }
+    private fun buildUniqueDisplayName(fileName: String): String {
+        val base = fileName.substringBeforeLast('.')
+        val ext = fileName.substringAfterLast('.', "")
+        val suffix = (System.currentTimeMillis() % 10000L).toString()
+        return if (ext.isNotEmpty() && base != fileName) {
+            "${base}_$suffix.$ext"
         } else {
-            val canWritePublic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-            val dir = if (canWritePublic) {
-                @Suppress("DEPRECATION")
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            } else {
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            }
-            dir?.mkdirs()
-            val outFile = uniqueFile(dir, fileName)
-            FileOutputStream(outFile).use { fos ->
-                inputStream.use { input ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        fos.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (totalBytes > 0L) {
-                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastNotifiedPct && now - lastUpdateMs > 300L) {
-                                lastNotifiedPct = pct
-                                lastUpdateMs = now
-                                onProgressPercent(pct)
-                            }
-                        }
-                    }
-                    fos.flush()
-                }
-            }
-            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
-            return downloaded to Uri.fromFile(outFile)
+            "${fileName}_$suffix"
         }
     }
 
@@ -454,6 +599,13 @@ object WebDownloadHelper {
         return candidate
     }
 
+    private fun cancelNotification(context: Context, id: Int) {
+        try {
+            NotificationManagerCompat.from(context).cancel(id)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun postProgressNotification(
         context: Context,
         id: Int,
@@ -469,7 +621,7 @@ object WebDownloadHelper {
                 "Downloading to Downloads..."
             }
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher_round)
+                .setSmallIcon(R.drawable.ic_stat_download)
                 .setContentTitle(filename)
                 .setContentText(subtitle)
                 .setOnlyAlertOnce(true)
@@ -477,7 +629,7 @@ object WebDownloadHelper {
                 .setProgress(100, progressPct.coerceIn(0, 100), indeterminate)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
             NotificationManagerCompat.from(context).notify(id, builder.build())
-        } catch (_: SecurityException) {
+        } catch (_: Exception) {
         }
     }
 
@@ -501,10 +653,11 @@ object WebDownloadHelper {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             val openUriIntent = if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                Intent(Intent.ACTION_VIEW).apply {
+                val specific = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, mimeType)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                if (specific.resolveActivity(context.packageManager) != null) specific else viewDownloadsIntent
             } else viewDownloadsIntent
 
             val pendingIntent = PendingIntent.getActivity(
@@ -515,7 +668,7 @@ object WebDownloadHelper {
             )
 
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher_round)
+                .setSmallIcon(R.drawable.ic_stat_download_done)
                 .setContentTitle("Download complete")
                 .setContentText("$filename • $sizeLabel")
                 .setOngoing(false)
@@ -524,7 +677,7 @@ object WebDownloadHelper {
                 .setContentIntent(pendingIntent)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
             NotificationManagerCompat.from(context).notify(id, builder.build())
-        } catch (_: SecurityException) {
+        } catch (_: Exception) {
         }
     }
 
@@ -532,7 +685,7 @@ object WebDownloadHelper {
         if (!hasNotificationPermission(context)) return
         try {
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher_round)
+                .setSmallIcon(R.drawable.ic_stat_download)
                 .setContentTitle("Download failed")
                 .setContentText(filename)
                 .setOngoing(false)
@@ -540,8 +693,42 @@ object WebDownloadHelper {
                 .setProgress(0, 0, false)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
             NotificationManagerCompat.from(context).notify(id, builder.build())
-        } catch (_: SecurityException) {
+        } catch (_: Exception) {
         }
+    }
+
+    private fun extractFilename(url: String, contentDisposition: String?, mimeType: String?): String {
+        if (!contentDisposition.isNullOrBlank()) {
+            val starMatch = Regex("filename\\*\\s*=\\s*(?:UTF-8''|utf-8'')([^;\\r\\n]+)")
+                .find(contentDisposition)?.groupValues?.getOrNull(1)?.trim('"', '\'', ' ')
+            if (!starMatch.isNullOrBlank()) {
+                try {
+                    return URLDecoder.decode(starMatch, "UTF-8")
+                } catch (_: Exception) {
+                    return starMatch
+                }
+            }
+            val plainMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"|filename\\s*=\\s*([^;\\r\\n]+)")
+                .find(contentDisposition)
+            val rawName = (plainMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: plainMatch?.groupValues?.getOrNull(2))?.trim('"', '\'', ' ')
+            if (!rawName.isNullOrBlank()) {
+                return rawName
+            }
+        }
+        return URLUtil.guessFileName(url, contentDisposition, mimeType)
+    }
+
+    private fun normalizeMime(primary: String?, fallback: String?): String {
+        val p = primary?.substringBefore(';')?.trim()?.lowercase(Locale.ENGLISH)
+        if (!p.isNullOrBlank() && p.contains('/') && p != "application/octet-stream" && p != "binary/octet-stream") {
+            return p
+        }
+        val f = fallback?.substringBefore(';')?.trim()?.lowercase(Locale.ENGLISH)
+        if (!f.isNullOrBlank() && f.contains('/') && f != "application/octet-stream" && f != "binary/octet-stream") {
+            return f
+        }
+        return "application/octet-stream"
     }
 
     fun sanitizeFilename(raw: String, mimeType: String?): String {
@@ -558,6 +745,8 @@ object WebDownloadHelper {
         if (hasExtension) return base
 
         val ext = mimeType
+            ?.substringBefore(';')
+            ?.trim()
             ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it.lowercase(Locale.ENGLISH)) }
             ?.takeIf { it.isNotBlank() }
         return if (ext != null) "$base.$ext" else base
@@ -591,7 +780,7 @@ object WebDownloadHelper {
 
         @JavascriptInterface
         fun reportDownloadError(error: String?) {
-            onStatusMessage(error?.take(120)?.ifBlank { null } ?: "Could not export file.")
+            onStatusMessage("Download error: ${error?.take(120)?.ifBlank { null } ?: "Export failed"}")
         }
     }
 }
