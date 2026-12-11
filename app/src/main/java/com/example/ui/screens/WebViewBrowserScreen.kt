@@ -48,14 +48,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -99,6 +103,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -659,6 +664,30 @@ fun WebViewBrowserScreen(
     }
 
     val isSecure = remember(activeTab.url) { UrlValidator.isSecureHttps(activeTab.url) }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val imeVisible = imeBottomPx > navBottomPx + 24
+
+    LaunchedEffect(imeVisible, activeTab.id) {
+        if (imeVisible && !editingAddress && settings.javascriptEnabled) {
+            kotlinx.coroutines.delay(140L)
+            activeTab.webView.evaluateJavascript(
+                """
+                (function() {
+                    try {
+                        var el = document.activeElement;
+                        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+                        }
+                    } catch (e) {}
+                })();
+                """.trimIndent(),
+                null
+            )
+        }
+    }
+
     val animatedProgress by animateFloatAsState(
         targetValue = if (activeTab.isLoading) (activeTab.loadProgress / 100f).coerceIn(0.04f, 0.99f) else 1f,
         animationSpec = tween(180),
@@ -760,7 +789,7 @@ fun WebViewBrowserScreen(
             .fillMaxSize()
             .background(colors.backgroundDeep)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .testTag("webview_browser_screen")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1181,9 +1210,9 @@ fun WebViewBrowserScreen(
                 }
             }
 
-            // Bottom Browser Bar with Tabs Count Badge [ N ]
+            // Bottom Browser Bar with Tabs Count Badge [ N ] (auto-hides while soft keyboard is open)
             AnimatedVisibility(
-                visible = !fullScreen,
+                visible = !fullScreen && !imeVisible,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {

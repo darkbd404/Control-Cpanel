@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -431,7 +433,8 @@ private fun CpanelMainShell(
                             .fillMaxSize()
                             .padding(innerPadding)
                             .then(if (!isWebViewRoute) Modifier.statusBarsPadding() else Modifier)
-                            .then(if (!showChromeNav && !isWebViewRoute) Modifier.navigationBarsPadding() else Modifier),
+                            .then(if (!showChromeNav && !isWebViewRoute) Modifier.navigationBarsPadding() else Modifier)
+                            .then(if (!isWebViewRoute) Modifier.consumeWindowInsets(innerPadding).imePadding() else Modifier),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         NavHost(
