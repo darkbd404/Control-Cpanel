@@ -31,6 +31,8 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -353,22 +355,47 @@ fun WebViewBrowserScreen(
 
         configureCommonWebSettings(wv, tab.desktopMode)
 
+        if (settings.javascriptEnabled) {
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        WebDownloadHelper.buildBlobInterceptorInitScript(),
+                        setOf("*")
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         wv.addJavascriptInterface(
-            WebDownloadHelper.CpanelDownloadBridge(context) { msg ->
-                mainHandler.post { onNotify(msg) }
-            },
+            WebDownloadHelper.CpanelDownloadBridge(
+                context = context,
+                userAgentProvider = { if (tab.desktopMode) desktopUa else mobileUa },
+                pageUrlProvider = { tab.url },
+                onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
+            ),
             "CpanelDownloader"
         )
 
         wv.setDownloadListener { url, ua, contentDisposition, mimeType, _ ->
             requestNotificationsIfNeeded()
+            if (WebDownloadHelper.wasRecentlyHandled(url) ||
+                (url.startsWith("data:", true) && WebDownloadHelper.wasRecentlyHandled(url.take(96)))
+            ) {
+                if (tab.openerTabId != null && tab.url.isBlank() && !wv.canGoBack() && tabs.size > 1) {
+                    mainHandler.post { closeTabById(tab.id) }
+                }
+                return@setDownloadListener
+            }
+
             val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
             when {
                 url.startsWith("http://", true) || url.startsWith("https://", true) -> {
                     WebDownloadHelper.startHttpDownload(
                         context = context,
                         url = url,
-                        userAgent = ua ?: wv.settings.userAgentString,
+                        userAgent = ua ?: (if (tab.desktopMode) desktopUa else mobileUa),
                         contentDisposition = contentDisposition,
                         mimeType = mimeType,
                         pageReferer = tab.url,
@@ -381,7 +408,16 @@ fun WebViewBrowserScreen(
                                         null
                                     )
                                 } else {
-                                    onNotify("Download error: script required for protected download.")
+                                    WebDownloadHelper.enqueueWithSystemDownloadManager(
+                                        context = context,
+                                        url = fallbackUrl,
+                                        userAgent = ua ?: (if (tab.desktopMode) desktopUa else mobileUa),
+                                        referer = tab.url,
+                                        contentDisposition = contentDisposition,
+                                        mimeType = mimeType,
+                                        fileName = fallbackName,
+                                        onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
+                                    )
                                 }
                             }
                         },
@@ -401,6 +437,7 @@ fun WebViewBrowserScreen(
                         dataUrl = url,
                         suggestedFilename = guessed,
                         mimeType = mimeType,
+                        sourceUrl = url.take(96),
                         onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
                     )
                 }
@@ -488,6 +525,13 @@ fun WebViewBrowserScreen(
                 }
                 tab.canGoBack = view?.canGoBack() == true
                 tab.canGoForward = view?.canGoForward() == true
+                if (settings.javascriptEnabled) {
+                    view?.evaluateJavascript(WebDownloadHelper.buildBlobInterceptorInitScript(), null)
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
                 if (settings.javascriptEnabled) {
                     view?.evaluateJavascript(WebDownloadHelper.buildBlobInterceptorInitScript(), null)
                 }

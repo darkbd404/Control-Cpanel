@@ -28,10 +28,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URLDecoder
@@ -49,14 +53,61 @@ object WebDownloadHelper {
     private const val CHANNEL_ID = "cpanel_downloads_v2"
     private const val CHANNEL_NAME = "Cpanel Downloads"
     private const val MAX_BASE64_LENGTH = 55_000_000
-    private const val DEDUPE_WINDOW_MS = 2_500L
+    private const val MAX_CHUNKED_BYTES = 250L * 1024L * 1024L
+    private const val DEDUPE_WINDOW_MS = 3_000L
+    private const val HANDLED_URL_WINDOW_MS = 10_000L
 
     private val nextNotificationId = AtomicInteger(5200)
     private val recentDownloadTimestamps = ConcurrentHashMap<String, Long>()
+    private val recentlyHandledSourceUrls = ConcurrentHashMap<String, Long>()
+    private val chunkedSessions = ConcurrentHashMap<String, ChunkedDownloadSession>()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private class ChunkedDownloadSession(
+        val sessionId: String,
+        val tempFile: File,
+        val outputStream: FileOutputStream,
+        val fileName: String,
+        val mimeType: String,
+        val expectedBytes: Long,
+        val notifId: Int,
+        var receivedBytes: Long = 0L,
+        var failed: Boolean = false
+    )
+
+    private val webViewCookieJar = object : CookieJar {
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val raw = try {
+                CookieManager.getInstance().getCookie(url.toString())
+            } catch (_: Exception) {
+                null
+            } ?: return emptyList()
+            val result = mutableListOf<Cookie>()
+            raw.split(';').forEach { pair ->
+                val trimmed = pair.trim()
+                if (trimmed.isNotEmpty()) {
+                    Cookie.parse(url, trimmed)?.let { result.add(it) }
+                }
+            }
+            return result
+        }
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            try {
+                val cm = CookieManager.getInstance()
+                val urlStr = url.toString()
+                cookies.forEach { cookie ->
+                    cm.setCookie(urlStr, cookie.toString())
+                }
+                cm.flush()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private val defaultClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .cookieJar(webViewCookieJar)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -109,9 +160,24 @@ object WebDownloadHelper {
         }
     }
 
+    fun markSourceUrlHandled(sourceUrl: String?) {
+        if (sourceUrl.isNullOrBlank()) return
+        val now = System.currentTimeMillis()
+        if (recentlyHandledSourceUrls.size > 60) {
+            recentlyHandledSourceUrls.entries.removeIf { now - it.value > HANDLED_URL_WINDOW_MS }
+        }
+        recentlyHandledSourceUrls[sourceUrl] = now
+    }
+
+    fun wasRecentlyHandled(sourceUrl: String?): Boolean {
+        if (sourceUrl.isNullOrBlank()) return false
+        val ts = recentlyHandledSourceUrls[sourceUrl] ?: return false
+        return System.currentTimeMillis() - ts < HANDLED_URL_WINDOW_MS
+    }
+
     private fun shouldAcceptDownload(dedupeKey: String): Boolean {
         val now = System.currentTimeMillis()
-        if (recentDownloadTimestamps.size > 40) {
+        if (recentDownloadTimestamps.size > 50) {
             recentDownloadTimestamps.entries.removeIf { now - it.value > DEDUPE_WINDOW_MS * 2 }
         }
         val previous = recentDownloadTimestamps.putIfAbsent(dedupeKey, now)
@@ -161,41 +227,68 @@ object WebDownloadHelper {
         postProgressNotification(appContext, notifId, initialName, 0, indeterminate = true)
 
         downloadScope.launch {
+            val hostKey = UrlValidator.displayHost(url).lowercase(Locale.ENGLISH)
+            val useUserTrustedClient = hostKey in userApprovedSslHosts ||
+                uri.host?.lowercase(Locale.ENGLISH) in userApprovedSslHosts
+
             try {
-                val hostKey = UrlValidator.displayHost(url).lowercase(Locale.ENGLISH)
-                val useUserTrustedClient = hostKey in userApprovedSslHosts ||
-                    uri.host?.lowercase(Locale.ENGLISH) in userApprovedSslHosts
                 val client = if (useUserTrustedClient) buildUserTrustedSslClient() else defaultClient
 
-                val requestBuilder = Request.Builder().url(url)
-                val cookies = CookieManager.getInstance().getCookie(url)
-                if (!cookies.isNullOrBlank()) {
-                    requestBuilder.header("Cookie", cookies)
-                }
+                val requestBuilder = Request.Builder()
+                    .url(url)
+                    .header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+                    )
+                    .header("Accept-Language", Locale.getDefault().toLanguageTag())
+
                 if (!userAgent.isNullOrBlank()) {
                     requestBuilder.header("User-Agent", userAgent)
                 }
-                val refererHeader = pageReferer?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                    ?: if (!uri.scheme.isNullOrBlank() && !uri.authority.isNullOrBlank()) "${uri.scheme}://${uri.authority}/" else null
+                val refererHeader = pageReferer
+                    ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    ?: if (!uri.scheme.isNullOrBlank() && !uri.authority.isNullOrBlank()) {
+                        "${uri.scheme}://${uri.authority}/"
+                    } else null
                 if (refererHeader != null) {
                     requestBuilder.header("Referer", refererHeader)
                 }
 
                 client.newCall(requestBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful) {
-                        if ((response.code == 401 || response.code == 403 || response.code == 407) && onFallbackWebFetch != null) {
-                            cancelNotification(appContext, notifId)
-                            onFallbackWebFetch(url, initialName)
-                            return@launch
+                        val isAuthBlocked = response.code == 401 || response.code == 403 || response.code == 407
+                        if (isAuthBlocked) {
+                            if (isSameOrigin(url, pageReferer) && onFallbackWebFetch != null) {
+                                cancelNotification(appContext, notifId)
+                                onFallbackWebFetch(url, initialName)
+                                return@launch
+                            }
+                            if (!useUserTrustedClient && enqueueWithSystemDownloadManager(
+                                    context = appContext,
+                                    url = url,
+                                    userAgent = userAgent,
+                                    referer = refererHeader,
+                                    contentDisposition = contentDisposition,
+                                    mimeType = mimeType,
+                                    fileName = initialName,
+                                    onStatusMessage = onStatusMessage
+                                )
+                            ) {
+                                cancelNotification(appContext, notifId)
+                                return@launch
+                            }
+                            if (onFallbackWebFetch != null) {
+                                cancelNotification(appContext, notifId)
+                                onFallbackWebFetch(url, initialName)
+                                return@launch
+                            }
                         }
-                        throw IllegalStateException("Server returned HTTP ${response.code}")
+                        throw HttpStatusException(response.code)
                     }
+
                     val body = response.body ?: throw IllegalStateException("Empty download response")
                     val serverDisposition = response.header("Content-Disposition") ?: contentDisposition
-                    val serverMime = normalizeMime(
-                        response.header("Content-Type"),
-                        mimeType
-                    )
+                    val serverMime = normalizeMime(response.header("Content-Type"), mimeType)
 
                     val guessedFinal = extractFilename(
                         response.request.url.toString(),
@@ -228,20 +321,109 @@ object WebDownloadHelper {
                     onStatusMessage("Downloaded $safeName")
                 }
             } catch (e: Exception) {
-                if (onFallbackWebFetch != null && e !is IllegalStateException) {
+                val handledBySystem = if (!useUserTrustedClient && e !is HttpStatusException) {
+                    enqueueWithSystemDownloadManager(
+                        context = appContext,
+                        url = url,
+                        userAgent = userAgent,
+                        referer = pageReferer,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        fileName = initialName,
+                        onStatusMessage = onStatusMessage
+                    )
+                } else false
+
+                if (handledBySystem) {
+                    cancelNotification(appContext, notifId)
+                } else if (e !is HttpStatusException && isSameOrigin(url, pageReferer) && onFallbackWebFetch != null) {
                     cancelNotification(appContext, notifId)
                     onFallbackWebFetch(url, initialName)
                 } else {
                     postFailedNotification(appContext, notifId, initialName)
-                    onStatusMessage("Download error: ${e.localizedMessage ?: "Failed"}")
+                    val reason = when (e) {
+                        is HttpStatusException -> "Server returned HTTP ${e.code}"
+                        else -> e.localizedMessage ?: "Download failed"
+                    }
+                    onStatusMessage("Download error: $reason")
                 }
             }
         }
     }
 
+    private class HttpStatusException(val code: Int) : RuntimeException("HTTP $code")
+
+    fun enqueueWithSystemDownloadManager(
+        context: Context,
+        url: String,
+        userAgent: String?,
+        referer: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        fileName: String,
+        onStatusMessage: (String) -> Unit
+    ): Boolean {
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ENGLISH)
+        if (scheme != "http" && scheme != "https") return false
+
+        return try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
+            val normalizedMime = normalizeMime(mimeType, guessMimeFromFilename(fileName))
+            val safeName = sanitizeFilename(
+                extractFilename(url, contentDisposition, normalizedMime).ifBlank { fileName },
+                normalizedMime
+            )
+            val request = DownloadManager.Request(uri).apply {
+                setTitle(safeName)
+                setDescription("Downloading via Cpanel")
+                if (normalizedMime != "application/octet-stream") {
+                    setMimeType(normalizedMime)
+                }
+                val cookies = try { CookieManager.getInstance().getCookie(url) } catch (_: Exception) { null }
+                if (!cookies.isNullOrBlank()) {
+                    addRequestHeader("Cookie", cookies)
+                }
+                if (!userAgent.isNullOrBlank()) {
+                    addRequestHeader("User-Agent", userAgent)
+                }
+                if (!referer.isNullOrBlank() && (referer.startsWith("http://", true) || referer.startsWith("https://", true))) {
+                    addRequestHeader("Referer", referer)
+                }
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setAllowedOverMetered(true)
+                setAllowedOverRoaming(true)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            }
+            dm.enqueue(request)
+            onStatusMessage("Downloading $safeName via Android Downloads...")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isSameOrigin(urlA: String?, urlB: String?): Boolean {
+        if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
+        return try {
+            val a = Uri.parse(urlA)
+            val b = Uri.parse(urlB)
+            a.scheme.equals(b.scheme, ignoreCase = true) &&
+                a.host.equals(b.host, ignoreCase = true) &&
+                a.port == b.port
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
-     * Captures blobs created by URL.createObjectURL() and <a download> filenames
-     * before frameworks immediately call URL.revokeObjectURL().
+     * Injected at DOCUMENT_START (via WebViewCompat.addDocumentStartJavaScript) as well as page lifecycle.
+     * Captures blobs created by URL.createObjectURL(), delays URL.revokeObjectURL() by 60s,
+     * and intercepts <a download> / blob: anchor clicks synchronously before revocation!
      */
     fun buildBlobInterceptorInitScript(): String {
         return """
@@ -251,16 +433,154 @@ object WebDownloadHelper {
                 window.__cpanelBlobs = Object.create(null);
                 window.__cpanelBlobOrder = [];
                 window.__cpanelDownloadNames = Object.create(null);
+                window.__cpanelHandledUrls = Object.create(null);
 
-                var origCreate = URL.createObjectURL;
-                if (typeof origCreate === 'function') {
-                    URL.createObjectURL = function(obj) {
+                window.__cpanelExportBlob = function(blob, preferredName, sourceUrl) {
+                    try {
+                        if (!blob || !window.CpanelDownloader) return false;
+                        var resolved = preferredName || (sourceUrl && window.__cpanelDownloadNames[sourceUrl]) || '';
+                        var mime = blob.type || 'application/octet-stream';
+                        var totalSize = typeof blob.size === 'number' ? blob.size : 0;
+
+                        if (totalSize <= 1048576) {
+                            var reader = new FileReader();
+                            reader.onloadend = function() {
+                                if (reader.result && window.CpanelDownloader) {
+                                    window.CpanelDownloader.saveBase64Download(
+                                        String(reader.result),
+                                        resolved,
+                                        mime,
+                                        sourceUrl || ''
+                                    );
+                                }
+                            };
+                            reader.onerror = function() {
+                                if (window.CpanelDownloader) {
+                                    window.CpanelDownloader.reportDownloadError('Could not read file data.');
+                                }
+                            };
+                            reader.readAsDataURL(blob);
+                            return true;
+                        }
+
+                        var sessionId = 'cp_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+                        var started = window.CpanelDownloader.beginChunkedDownload(
+                            sessionId,
+                            resolved,
+                            mime,
+                            totalSize,
+                            sourceUrl || ''
+                        );
+                        if (!started) return false;
+
+                        var chunkSize = 524288;
+                        var offset = 0;
+                        var pump = function() {
+                            if (offset >= totalSize) {
+                                window.CpanelDownloader.finishChunkedDownload(sessionId);
+                                return;
+                            }
+                            var slice = blob.slice(offset, Math.min(offset + chunkSize, totalSize));
+                            var fr = new FileReader();
+                            fr.onloadend = function() {
+                                if (!fr.result || !window.CpanelDownloader) {
+                                    if (window.CpanelDownloader) {
+                                        window.CpanelDownloader.abortChunkedDownload(sessionId, 'Chunk read failed');
+                                    }
+                                    return;
+                                }
+                                var str = String(fr.result);
+                                var idx = str.indexOf(',');
+                                var b64 = idx >= 0 ? str.slice(idx + 1) : str;
+                                var ok = window.CpanelDownloader.appendDownloadChunk(sessionId, b64);
+                                if (!ok) return;
+                                offset += slice.size;
+                                pump();
+                            };
+                            fr.onerror = function() {
+                                if (window.CpanelDownloader) {
+                                    window.CpanelDownloader.abortChunkedDownload(sessionId, 'File read error');
+                                }
+                            };
+                            fr.readAsDataURL(slice);
+                        };
+                        pump();
+                        return true;
+                    } catch (e) {
+                        if (window.CpanelDownloader) {
+                            window.CpanelDownloader.reportDownloadError(String(e));
+                        }
+                        return false;
+                    }
+                };
+
+                window.__cpanelTryHandleAnchor = function(anchor) {
+                    try {
+                        if (!anchor || !anchor.href) return false;
+                        var href = String(anchor.href);
+                        var dlName = anchor.getAttribute ? (anchor.getAttribute('download') || anchor.download || '') : (anchor.download || '');
+                        if (dlName) {
+                            window.__cpanelDownloadNames[href] = dlName;
+                        }
+
+                        if (href.indexOf('blob:') === 0) {
+                            var lastTs = window.__cpanelHandledUrls[href] || 0;
+                            if (Date.now() - lastTs < 2500) {
+                                return true;
+                            }
+                            var cachedBlob = window.__cpanelBlobs[href];
+                            if (cachedBlob) {
+                                window.__cpanelHandledUrls[href] = Date.now();
+                                return window.__cpanelExportBlob(cachedBlob, dlName, href);
+                            }
+                            // Synchronous XHR open+send holds Worker-created Blobs before immediate URL.revokeObjectURL()!
+                            try {
+                                window.__cpanelHandledUrls[href] = Date.now();
+                                var xhr = new XMLHttpRequest();
+                                xhr.open('GET', href, true);
+                                xhr.responseType = 'blob';
+                                xhr.onload = function() {
+                                    if (xhr.response && (xhr.status === 200 || xhr.status === 0)) {
+                                        window.__cpanelBlobs[href] = xhr.response;
+                                        window.__cpanelExportBlob(xhr.response, dlName, href);
+                                    } else {
+                                        delete window.__cpanelHandledUrls[href];
+                                    }
+                                };
+                                xhr.onerror = function() {
+                                    delete window.__cpanelHandledUrls[href];
+                                    if (window.CpanelDownloader) {
+                                        window.CpanelDownloader.reportDownloadError('Unable to read generated blob file.');
+                                    }
+                                };
+                                xhr.send();
+                                return true;
+                            } catch (xhrErr) {
+                                delete window.__cpanelHandledUrls[href];
+                            }
+                        } else if (href.indexOf('data:') === 0 && (dlName || (anchor.hasAttribute && anchor.hasAttribute('download')))) {
+                            var lastDataTs = window.__cpanelHandledUrls[href.slice(0, 96)] || 0;
+                            if (Date.now() - lastDataTs < 2500) return true;
+                            window.__cpanelHandledUrls[href.slice(0, 96)] = Date.now();
+                            if (window.CpanelDownloader) {
+                                window.CpanelDownloader.saveBase64Download(href, dlName, '', href.slice(0, 96));
+                                return true;
+                            }
+                        }
+                    } catch (e) {}
+                    return false;
+                };
+
+                var URLObj = window.URL || window.webkitURL;
+                if (URLObj && typeof URLObj.createObjectURL === 'function') {
+                    var origCreate = URLObj.createObjectURL;
+                    URLObj.createObjectURL = function(obj) {
                         var url = origCreate.apply(this, arguments);
                         try {
                             if (obj && typeof obj.size === 'number' && typeof url === 'string' && url.indexOf('blob:') === 0) {
                                 window.__cpanelBlobs[url] = obj;
                                 window.__cpanelBlobOrder.push(url);
-                                if (window.__cpanelBlobOrder.length > 14) {
+                                if (window.__cpanelBlobOrder.length > 24) {
                                     var oldUrl = window.__cpanelBlobOrder.shift();
                                     delete window.__cpanelBlobs[oldUrl];
                                 }
@@ -270,36 +590,50 @@ object WebDownloadHelper {
                     };
                 }
 
-                var origRevoke = URL.revokeObjectURL;
-                if (typeof origRevoke === 'function') {
-                    URL.revokeObjectURL = function(url) {
+                if (URLObj && typeof URLObj.revokeObjectURL === 'function') {
+                    var origRevoke = URLObj.revokeObjectURL;
+                    URLObj.revokeObjectURL = function(url) {
                         setTimeout(function() {
                             try {
                                 if (window.__cpanelBlobs) delete window.__cpanelBlobs[url];
-                                origRevoke.call(URL, url);
+                                origRevoke.call(URLObj, url);
                             } catch (e) {}
-                        }, 15000);
+                        }, 60000);
                     };
                 }
 
                 document.addEventListener('click', function(ev) {
                     try {
-                        var anchor = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
-                        if (anchor && anchor.href && anchor.download) {
-                            window.__cpanelDownloadNames[anchor.href] = anchor.download;
+                        var anchor = ev.target && ev.target.closest ? ev.target.closest('a') : null;
+                        if (anchor && window.__cpanelTryHandleAnchor(anchor)) {
+                            ev.preventDefault();
                         }
                     } catch (e) {}
                 }, true);
 
-                var origAnchorClick = HTMLAnchorElement && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click;
-                if (typeof origAnchorClick === 'function') {
-                    HTMLAnchorElement.prototype.click = function() {
+                if (window.HTMLAnchorElement && HTMLAnchorElement.prototype) {
+                    var origAnchorClick = HTMLAnchorElement.prototype.click;
+                    if (typeof origAnchorClick === 'function') {
+                        HTMLAnchorElement.prototype.click = function() {
+                            if (window.__cpanelTryHandleAnchor(this)) {
+                                return;
+                            }
+                            return origAnchorClick.apply(this, arguments);
+                        };
+                    }
+                }
+
+                if (window.EventTarget && EventTarget.prototype && typeof EventTarget.prototype.dispatchEvent === 'function') {
+                    var origDispatch = EventTarget.prototype.dispatchEvent;
+                    EventTarget.prototype.dispatchEvent = function(ev) {
                         try {
-                            if (this.href && this.download) {
-                                window.__cpanelDownloadNames[this.href] = this.download;
+                            if (ev && ev.type === 'click' && this && this.tagName === 'A') {
+                                if (window.__cpanelTryHandleAnchor(this)) {
+                                    return true;
+                                }
                             }
                         } catch (e) {}
-                        return origAnchorClick.apply(this, arguments);
+                        return origDispatch.apply(this, arguments);
                     };
                 }
             })();
@@ -317,46 +651,85 @@ object WebDownloadHelper {
                 try {
                     var target = $quotedUrl;
                     var resolvedName = (window.__cpanelDownloadNames && window.__cpanelDownloadNames[target]) || $quotedName;
-                    var sendBlob = function(blob) {
-                        var reader = new FileReader();
-                        reader.onloadend = function() {
-                            if (window.CpanelDownloader && reader.result) {
-                                window.CpanelDownloader.saveBase64Download(
-                                    String(reader.result),
-                                    resolvedName || '',
-                                    blob.type || 'application/octet-stream'
-                                );
-                            }
-                        };
-                        reader.readAsDataURL(blob);
-                    };
 
                     if (window.__cpanelBlobs && window.__cpanelBlobs[target]) {
-                        sendBlob(window.__cpanelBlobs[target]);
-                        return;
+                        if (typeof window.__cpanelExportBlob === 'function') {
+                            window.__cpanelExportBlob(window.__cpanelBlobs[target], resolvedName, target);
+                            return;
+                        }
                     }
+
+                    var handleFetchedBlob = function(blob, contentDisp) {
+                        if (!resolvedName || resolvedName === 'downloadfile.bin') {
+                            if (contentDisp) {
+                                var star = contentDisp.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i);
+                                if (star && star[1]) {
+                                    resolvedName = decodeURIComponent(star[1].replace(/['"]/g, '').trim());
+                                } else {
+                                    var m = contentDisp.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i);
+                                    var raw = (m && (m[1] || m[2])) ? (m[1] || m[2]).replace(/['"]/g, '').trim() : '';
+                                    if (raw) resolvedName = raw;
+                                }
+                            }
+                        }
+                        if (typeof window.__cpanelExportBlob === 'function') {
+                            window.__cpanelExportBlob(blob, resolvedName, target);
+                        } else {
+                            var reader = new FileReader();
+                            reader.onloadend = function() {
+                                if (window.CpanelDownloader && reader.result) {
+                                    window.CpanelDownloader.saveBase64Download(
+                                        String(reader.result),
+                                        resolvedName || '',
+                                        blob.type || 'application/octet-stream',
+                                        target
+                                    );
+                                }
+                            };
+                            reader.readAsDataURL(blob);
+                        }
+                    };
+
+                    var tryXhrFallback = function(reason) {
+                        try {
+                            var xhr = new XMLHttpRequest();
+                            xhr.open('GET', target, true);
+                            xhr.withCredentials = true;
+                            xhr.responseType = 'blob';
+                            xhr.onload = function() {
+                                if (xhr.response && (xhr.status === 200 || xhr.status === 0)) {
+                                    handleFetchedBlob(xhr.response, xhr.getResponseHeader('Content-Disposition'));
+                                } else if (window.CpanelDownloader) {
+                                    window.CpanelDownloader.fallbackToSystemDownloader(target, resolvedName || '', 'HTTP ' + xhr.status);
+                                }
+                            };
+                            xhr.onerror = function() {
+                                if (window.CpanelDownloader) {
+                                    window.CpanelDownloader.fallbackToSystemDownloader(target, resolvedName || '', reason || 'Network blocked');
+                                }
+                            };
+                            xhr.send();
+                        } catch (xhrErr) {
+                            if (window.CpanelDownloader) {
+                                window.CpanelDownloader.fallbackToSystemDownloader(target, resolvedName || '', String(xhrErr));
+                            }
+                        }
+                    };
 
                     fetch(target, { credentials: 'include' })
                         .then(function(resp) {
                             if (!resp.ok) throw new Error('HTTP ' + resp.status);
-                            if (!resolvedName || resolvedName === 'downloadfile.bin') {
-                                var cd = resp.headers.get('content-disposition');
-                                if (cd) {
-                                    var m = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)/i);
-                                    if (m && m[1]) resolvedName = decodeURIComponent(m[1]);
-                                }
-                            }
-                            return resp.blob();
+                            var cd = resp.headers.get('content-disposition');
+                            return resp.blob().then(function(blob) {
+                                handleFetchedBlob(blob, cd);
+                            });
                         })
-                        .then(sendBlob)
                         .catch(function(err) {
-                            if (window.CpanelDownloader) {
-                                window.CpanelDownloader.reportDownloadError(String(err));
-                            }
+                            tryXhrFallback(String(err));
                         });
                 } catch (e) {
                     if (window.CpanelDownloader) {
-                        window.CpanelDownloader.reportDownloadError(String(e));
+                        window.CpanelDownloader.fallbackToSystemDownloader($quotedUrl, $quotedName, String(e));
                     }
                 }
             })();
@@ -368,8 +741,12 @@ object WebDownloadHelper {
         dataUrl: String,
         suggestedFilename: String?,
         mimeType: String?,
+        sourceUrl: String? = null,
         onStatusMessage: (String) -> Unit
     ) {
+        if (!sourceUrl.isNullOrBlank()) {
+            markSourceUrlHandled(sourceUrl)
+        }
         val dedupeKey = "data|${suggestedFilename.orEmpty()}|${dataUrl.take(96)}|${dataUrl.length}"
         if (!shouldAcceptDownload(dedupeKey)) {
             return
@@ -405,7 +782,7 @@ object WebDownloadHelper {
             val header = dataUrl.substring(0, commaIdx)
             val payload = dataUrl.substring(commaIdx + 1)
             if (payload.length > MAX_BASE64_LENGTH) {
-                onStatusMessage("File exceeds 40 MB in-memory export limit.")
+                onStatusMessage("File exceeds single-shot export limit.")
                 return
             }
 
@@ -419,7 +796,9 @@ object WebDownloadHelper {
             onStatusMessage("Downloading $safeName...")
             postProgressNotification(context, notifId, safeName, 0, indeterminate = true)
 
-            val bytes = if (header.contains(";base64", ignoreCase = true)) {
+            val bytes = if (payload.isEmpty()) {
+                ByteArray(0)
+            } else if (header.contains(";base64", ignoreCase = true)) {
                 Base64.decode(payload, Base64.DEFAULT)
             } else {
                 Uri.decode(payload).toByteArray(Charsets.UTF_8)
@@ -759,12 +1138,14 @@ object WebDownloadHelper {
 
     class CpanelDownloadBridge(
         context: Context,
+        private val userAgentProvider: () -> String?,
+        private val pageUrlProvider: () -> String?,
         private val onStatusMessage: (String) -> Unit
     ) {
         private val appContext = context.applicationContext
 
         @JavascriptInterface
-        fun saveBase64Download(dataUrl: String?, suggestedFilename: String?, mimeType: String?) {
+        fun saveBase64Download(dataUrl: String?, suggestedFilename: String?, mimeType: String?, sourceUrl: String?) {
             if (dataUrl.isNullOrBlank()) {
                 onStatusMessage("Empty download payload.")
                 return
@@ -774,8 +1155,148 @@ object WebDownloadHelper {
                 dataUrl = dataUrl,
                 suggestedFilename = suggestedFilename,
                 mimeType = mimeType,
+                sourceUrl = sourceUrl,
                 onStatusMessage = onStatusMessage
             )
+        }
+
+        @JavascriptInterface
+        fun beginChunkedDownload(
+            sessionId: String?,
+            suggestedFilename: String?,
+            mimeType: String?,
+            totalBytes: Long,
+            sourceUrl: String?
+        ): Boolean {
+            if (sessionId.isNullOrBlank() || totalBytes < 0L || totalBytes > MAX_CHUNKED_BYTES) {
+                onStatusMessage("Download rejected: invalid size.")
+                return false
+            }
+            if (!sourceUrl.isNullOrBlank()) {
+                markSourceUrlHandled(sourceUrl)
+            }
+            return try {
+                ensureNotificationChannel(appContext)
+                val effectiveMime = normalizeMime(mimeType, null)
+                val rawSuggested = suggestedFilename?.takeIf {
+                    it.isNotBlank() && !it.equals("downloadfile.bin", ignoreCase = true)
+                } ?: "cpanel_file_${System.currentTimeMillis()}"
+                val safeName = sanitizeFilename(rawSuggested, effectiveMime)
+                val finalMime = if (effectiveMime == "application/octet-stream") {
+                    guessMimeFromFilename(safeName) ?: effectiveMime
+                } else effectiveMime
+
+                val tempFile = File.createTempFile("cpdl_", ".tmp", appContext.cacheDir)
+                val outStream = FileOutputStream(tempFile)
+                val notifId = nextNotificationId.getAndIncrement()
+                chunkedSessions[sessionId] = ChunkedDownloadSession(
+                    sessionId = sessionId,
+                    tempFile = tempFile,
+                    outputStream = outStream,
+                    fileName = safeName,
+                    mimeType = finalMime,
+                    expectedBytes = totalBytes,
+                    notifId = notifId
+                )
+                onStatusMessage("Downloading $safeName...")
+                postProgressNotification(appContext, notifId, safeName, 0, indeterminate = totalBytes <= 0L)
+                true
+            } catch (e: Exception) {
+                onStatusMessage("Download error: ${e.localizedMessage ?: "Init failed"}")
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun appendDownloadChunk(sessionId: String?, base64Chunk: String?): Boolean {
+            if (sessionId.isNullOrBlank() || base64Chunk == null) return false
+            val session = chunkedSessions[sessionId] ?: return false
+            if (session.failed) return false
+            return try {
+                if (base64Chunk.isNotEmpty()) {
+                    val decoded = Base64.decode(base64Chunk, Base64.DEFAULT)
+                    if (session.receivedBytes + decoded.size > MAX_CHUNKED_BYTES) {
+                        session.failed = true
+                        abortChunkedDownload(sessionId, "File exceeds max size")
+                        return false
+                    }
+                    session.outputStream.write(decoded)
+                    session.receivedBytes += decoded.size
+                    if (session.expectedBytes > 0L) {
+                        val pct = ((session.receivedBytes * 100L) / session.expectedBytes).toInt().coerceIn(0, 100)
+                        postProgressNotification(appContext, session.notifId, session.fileName, pct, indeterminate = false)
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                session.failed = true
+                abortChunkedDownload(sessionId, e.localizedMessage ?: "Chunk write failed")
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun finishChunkedDownload(sessionId: String?) {
+            if (sessionId.isNullOrBlank()) return
+            val session = chunkedSessions.remove(sessionId) ?: return
+            downloadScope.launch {
+                try {
+                    session.outputStream.flush()
+                    session.outputStream.close()
+                    val (written, savedUri) = FileInputStream(session.tempFile).use { fis ->
+                        writeStreamToDownloads(
+                            context = appContext,
+                            inputStream = fis,
+                            fileName = session.fileName,
+                            mimeType = session.mimeType,
+                            totalBytes = session.tempFile.length(),
+                            onProgressPercent = {}
+                        )
+                    }
+                    postCompletedNotification(appContext, session.notifId, session.fileName, written, session.mimeType, savedUri)
+                    onStatusMessage("Downloaded ${session.fileName}")
+                } catch (e: Exception) {
+                    postFailedNotification(appContext, session.notifId, session.fileName)
+                    onStatusMessage("Download error: ${e.localizedMessage ?: "Save failed"}")
+                } finally {
+                    session.tempFile.delete()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun abortChunkedDownload(sessionId: String?, reason: String?) {
+            if (sessionId.isNullOrBlank()) return
+            val session = chunkedSessions.remove(sessionId) ?: return
+            try { session.outputStream.close() } catch (_: Exception) {}
+            session.tempFile.delete()
+            postFailedNotification(appContext, session.notifId, session.fileName)
+            onStatusMessage("Download error: ${reason?.take(100)?.ifBlank { null } ?: "Export interrupted"}")
+        }
+
+        @JavascriptInterface
+        fun fallbackToSystemDownloader(url: String?, suggestedFilename: String?, errorReason: String?) {
+            if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                val safeName = suggestedFilename?.takeIf { it.isNotBlank() } ?: "cpanel_download"
+                val enqueued = enqueueWithSystemDownloadManager(
+                    context = appContext,
+                    url = url,
+                    userAgent = userAgentProvider(),
+                    referer = pageUrlProvider(),
+                    contentDisposition = null,
+                    mimeType = guessMimeFromFilename(safeName),
+                    fileName = safeName,
+                    onStatusMessage = onStatusMessage
+                )
+                if (enqueued) return
+            }
+            val cleanErr = when {
+                errorReason.isNullOrBlank() -> "Download could not complete."
+                errorReason.contains("Failed to fetch", ignoreCase = true) ->
+                    "Site blocked direct export; try opening link in a tab."
+                else -> errorReason.take(120)
+            }
+            onStatusMessage("Download error: $cleanErr")
         }
 
         @JavascriptInterface
