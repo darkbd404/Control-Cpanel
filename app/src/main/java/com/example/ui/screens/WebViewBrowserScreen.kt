@@ -144,6 +144,7 @@ import com.example.util.AdBlocker
 import com.example.util.UrlValidationResult
 import com.example.util.UrlValidator
 import com.example.util.WebDownloadHelper
+import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 
@@ -478,13 +479,19 @@ fun WebViewBrowserScreen(
 
         wv.addJavascriptInterface(
             WebDownloadHelper.CpanelDownloadBridge(
-                context = context,
+                hostContext = context,
                 userAgentProvider = { if (tab.desktopMode) desktopUa else mobileUa },
                 pageUrlProvider = { tab.url },
                 onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } },
                 onWebAuthnFallback = { pageUrl, reason ->
                     mainHandler.post {
                         passkeyAssistState = pageUrl to reason
+                    }
+                },
+                onWebAuthnResponse = { reqId, resultJson ->
+                    val jsCall = "window.__cpanelOnWebAuthnResult && window.__cpanelOnWebAuthnResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(resultJson)});"
+                    wv.post {
+                        wv.evaluateJavascript(jsCall, null)
                     }
                 }
             ),
@@ -1302,9 +1309,9 @@ fun WebViewBrowserScreen(
                                 )
                                 Text(
                                     text = assistReason,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
                                     color = Color.White,
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )

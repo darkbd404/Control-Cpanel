@@ -637,66 +637,325 @@ object WebDownloadHelper {
                     };
                 }
 
-                // Passkey / WebAuthn diagnostics bridge for third-party RPs & HTTP origins
-                var reportWebAuthnIssue = function(errName, errMsg) {
+                // Passkey / WebAuthn polyfill + Biometric AndroidKeyStore bridge (works on https:// & http://)
+                var __cpToUint8 = function(val) {
+                    if (!val) return new Uint8Array(0);
+                    if (val instanceof ArrayBuffer) return new Uint8Array(val);
+                    if (ArrayBuffer.isView(val)) return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+                    if (Array.isArray(val)) return new Uint8Array(val);
+                    return new Uint8Array(0);
+                };
+                var __cpBufToB64Url = function(val) {
+                    var bytes = __cpToUint8(val);
+                    var bin = '';
+                    for (var i = 0; i < bytes.length; i++) {
+                        bin += String.fromCharCode(bytes[i]);
+                    }
+                    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                };
+                var __cpB64UrlToBuf = function(str) {
+                    if (!str) return new ArrayBuffer(0);
+                    var b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
+                    while (b64.length % 4) b64 += '=';
+                    var bin = atob(b64);
+                    var out = new Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) {
+                        out[i] = bin.charCodeAt(i);
+                    }
+                    return out.buffer;
+                };
+                var __cpMakeDomError = function(name, msg) {
+                    try {
+                        return new DOMException(msg || 'Passkey verification failed', name || 'NotAllowedError');
+                    } catch (e) {
+                        var err = new Error(msg || 'Passkey verification failed');
+                        err.name = name || 'NotAllowedError';
+                        return err;
+                    }
+                };
+
+                if (typeof window.PublicKeyCredential === 'undefined') {
+                    window.PublicKeyCredential = function PublicKeyCredential() {};
+                }
+                try {
+                    window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = function() {
+                        return Promise.resolve(true);
+                    };
+                    window.PublicKeyCredential.isConditionalMediationAvailable = function() {
+                        return Promise.resolve(false);
+                    };
+                } catch (pkStaticErr) {}
+
+                window.__cpanelWaSeq = window.__cpanelWaSeq || 0;
+                window.__cpanelWaPending = window.__cpanelWaPending || Object.create(null);
+
+                window.__cpanelOnWebAuthnResult = function(reqId, payloadStr) {
+                    try {
+                        var pending = window.__cpanelWaPending && window.__cpanelWaPending[reqId];
+                        if (!pending) return;
+                        delete window.__cpanelWaPending[reqId];
+
+                        var data = typeof payloadStr === 'string' ? JSON.parse(payloadStr) : payloadStr;
+                        if (!data || !data.ok) {
+                            var errName = (data && data.errorName) ? data.errorName : 'NotAllowedError';
+                            var errMsg = (data && data.errorMessage) ? data.errorMessage : 'Passkey verification failed';
+                            pending.reject(__cpMakeDomError(errName, errMsg));
+                            return;
+                        }
+
+                        var proto = (window.PublicKeyCredential && window.PublicKeyCredential.prototype) || Object.prototype;
+                        var cred = Object.create(proto);
+                        cred.id = data.id;
+                        cred.rawId = __cpB64UrlToBuf(data.rawId);
+                        cred.type = 'public-key';
+                        cred.authenticatorAttachment = 'platform';
+                        cred.getClientExtensionResults = function() { return {}; };
+                        cred.toJSON = function() { return data; };
+
+                        if (data.kind === 'create') {
+                            var clientDataBuf = __cpB64UrlToBuf(data.clientDataJSON);
+                            var attestBuf = __cpB64UrlToBuf(data.attestationObject);
+                            var authDataBuf = __cpB64UrlToBuf(data.authenticatorData);
+                            var pubKeyBuf = __cpB64UrlToBuf(data.publicKey);
+                            var transportsList = Array.isArray(data.transports) ? data.transports : ['internal'];
+                            var algVal = typeof data.publicKeyAlgorithm === 'number' ? data.publicKeyAlgorithm : -7;
+                            cred.response = {
+                                clientDataJSON: clientDataBuf,
+                                attestationObject: attestBuf,
+                                getTransports: function() { return transportsList.slice(); },
+                                getAuthenticatorData: function() { return authDataBuf; },
+                                getPublicKey: function() { return pubKeyBuf; },
+                                getPublicKeyAlgorithm: function() { return algVal; }
+                            };
+                        } else {
+                            var getClientBuf = __cpB64UrlToBuf(data.clientDataJSON);
+                            var getAuthBuf = __cpB64UrlToBuf(data.authenticatorData);
+                            var sigBuf = __cpB64UrlToBuf(data.signature);
+                            var uhBuf = (data.userHandle && data.userHandle.length > 0) ? __cpB64UrlToBuf(data.userHandle) : null;
+                            cred.response = {
+                                clientDataJSON: getClientBuf,
+                                authenticatorData: getAuthBuf,
+                                signature: sigBuf,
+                                userHandle: uhBuf
+                            };
+                        }
+                        pending.resolve(cred);
+                    } catch (e) {
+                        if (window.__cpanelWaPending && window.__cpanelWaPending[reqId]) {
+                            var p = window.__cpanelWaPending[reqId];
+                            delete window.__cpanelWaPending[reqId];
+                            p.reject(__cpMakeDomError('OperationError', String(e)));
+                        }
+                    }
+                };
+
+                var reportWebAuthnIssue = function(errName, errMsg, hasServerPasskeyIds) {
                     try {
                         if (window.CpanelDownloader && typeof window.CpanelDownloader.onWebAuthnIssue === 'function') {
                             window.CpanelDownloader.onWebAuthnIssue(
                                 String(window.location.href || ''),
                                 String(errName || ''),
-                                String(errMsg || '')
+                                String(errMsg || ''),
+                                Boolean(hasServerPasskeyIds)
                             );
                         }
                     } catch (e) {}
                 };
 
-                if (navigator.credentials) {
-                    if (typeof navigator.credentials.get === 'function') {
-                        var origCredGet = navigator.credentials.get.bind(navigator.credentials);
-                        navigator.credentials.get = function(options) {
-                            var isPasskey = Boolean(options && options.publicKey);
-                            try {
-                                return origCredGet(options).catch(function(err) {
-                                    if (isPasskey) {
-                                        var name = (err && err.name) ? err.name : 'Error';
-                                        var msg = (err && err.message) ? err.message : String(err);
-                                        if (name === 'SecurityError' || name === 'NotSupportedError' || name === 'NotAllowedError' || msg.toLowerCase().indexOf('origin') >= 0 || msg.toLowerCase().indexOf('caller') >= 0) {
-                                            reportWebAuthnIssue(name, msg);
-                                        }
-                                    }
-                                    throw err;
-                                });
-                            } catch (syncErr) {
-                                if (isPasskey) {
-                                    reportWebAuthnIssue(syncErr && syncErr.name, syncErr && syncErr.message);
+                var isNativeWebAuthnBlocked = function(err) {
+                    var name = (err && err.name) ? String(err.name) : '';
+                    var msg = (err && err.message) ? String(err.message).toLowerCase() : String(err || '').toLowerCase();
+                    if (name === 'SecurityError' || name === 'NotSupportedError' || name === 'UnknownError') return true;
+                    return msg.indexOf('unexpected request parameters') >= 0 ||
+                        msg.indexOf('cannot support this request') >= 0 ||
+                        msg.indexOf('origin') >= 0 ||
+                        msg.indexOf('caller') >= 0 ||
+                        msg.indexOf('asset') >= 0 ||
+                        msg.indexOf('not allowed to use') >= 0 ||
+                        msg.indexOf('secure context') >= 0;
+                };
+
+                var cpanelCreatePasskey = function(options) {
+                    return new Promise(function(resolve, reject) {
+                        if (!window.CpanelDownloader || typeof window.CpanelDownloader.createWebAuthnPasskey !== 'function') {
+                            reject(__cpMakeDomError('NotSupportedError', 'In-app Passkey authenticator unavailable.'));
+                            return;
+                        }
+                        var pk = (options && options.publicKey) || {};
+                        var excludeArr = [];
+                        if (Array.isArray(pk.excludeCredentials)) {
+                            for (var i = 0; i < pk.excludeCredentials.length; i++) {
+                                var ex = pk.excludeCredentials[i];
+                                if (ex && ex.id) {
+                                    excludeArr.push({ type: ex.type || 'public-key', id: __cpBufToB64Url(ex.id) });
                                 }
-                                throw syncErr;
                             }
+                        }
+                        var reqObj = {
+                            challenge: __cpBufToB64Url(pk.challenge),
+                            rp: pk.rp || {},
+                            user: {
+                                id: __cpBufToB64Url(pk.user && pk.user.id),
+                                name: (pk.user && pk.user.name) || '',
+                                displayName: (pk.user && pk.user.displayName) || ''
+                            },
+                            pubKeyCredParams: pk.pubKeyCredParams || [],
+                            excludeCredentials: excludeArr,
+                            authenticatorSelection: pk.authenticatorSelection || {},
+                            timeout: pk.timeout || 60000
                         };
-                    }
-                    if (typeof navigator.credentials.create === 'function') {
-                        var origCredCreate = navigator.credentials.create.bind(navigator.credentials);
-                        navigator.credentials.create = function(options) {
-                            var isPasskey = Boolean(options && options.publicKey);
-                            try {
-                                return origCredCreate(options).catch(function(err) {
-                                    if (isPasskey) {
-                                        var name = (err && err.name) ? err.name : 'Error';
-                                        var msg = (err && err.message) ? err.message : String(err);
-                                        if (name === 'SecurityError' || name === 'NotSupportedError' || name === 'NotAllowedError' || msg.toLowerCase().indexOf('origin') >= 0 || msg.toLowerCase().indexOf('caller') >= 0) {
-                                            reportWebAuthnIssue(name, msg);
-                                        }
-                                    }
-                                    throw err;
-                                });
-                            } catch (syncErr) {
-                                if (isPasskey) {
-                                    reportWebAuthnIssue(syncErr && syncErr.name, syncErr && syncErr.message);
+                        var reqId = 'wa_' + (++window.__cpanelWaSeq) + '_' + Date.now();
+                        window.__cpanelWaPending[reqId] = { resolve: resolve, reject: reject };
+                        try {
+                            window.CpanelDownloader.createWebAuthnPasskey(
+                                reqId,
+                                JSON.stringify(reqObj),
+                                String(window.location.origin || ''),
+                                String(window.location.href || '')
+                            );
+                        } catch (e) {
+                            delete window.__cpanelWaPending[reqId];
+                            reject(__cpMakeDomError('OperationError', String(e)));
+                        }
+                    });
+                };
+
+                var cpanelGetPasskey = function(options) {
+                    return new Promise(function(resolve, reject) {
+                        if (!window.CpanelDownloader || typeof window.CpanelDownloader.getWebAuthnPasskey !== 'function') {
+                            reject(__cpMakeDomError('NotSupportedError', 'In-app Passkey authenticator unavailable.'));
+                            return;
+                        }
+                        var pk = (options && options.publicKey) || {};
+                        var allowArr = [];
+                        if (Array.isArray(pk.allowCredentials)) {
+                            for (var i = 0; i < pk.allowCredentials.length; i++) {
+                                var item = pk.allowCredentials[i];
+                                if (item && item.id) {
+                                    allowArr.push({ type: item.type || 'public-key', id: __cpBufToB64Url(item.id) });
                                 }
-                                throw syncErr;
                             }
+                        }
+                        var reqObj = {
+                            challenge: __cpBufToB64Url(pk.challenge),
+                            rpId: pk.rpId || window.location.hostname || '',
+                            allowCredentials: allowArr,
+                            userVerification: pk.userVerification || 'preferred',
+                            timeout: pk.timeout || 60000
                         };
+                        var reqId = 'wa_' + (++window.__cpanelWaSeq) + '_' + Date.now();
+                        window.__cpanelWaPending[reqId] = { resolve: resolve, reject: reject };
+                        try {
+                            window.CpanelDownloader.getWebAuthnPasskey(
+                                reqId,
+                                JSON.stringify(reqObj),
+                                String(window.location.origin || ''),
+                                String(window.location.href || '')
+                            );
+                        } catch (e) {
+                            delete window.__cpanelWaPending[reqId];
+                            reject(__cpMakeDomError('OperationError', String(e)));
+                        }
+                    });
+                };
+
+                var credContainer = navigator.credentials;
+                if (!credContainer) {
+                    credContainer = {
+                        get: function() { return Promise.reject(__cpMakeDomError('NotSupportedError', 'No credential options')); },
+                        create: function() { return Promise.reject(__cpMakeDomError('NotSupportedError', 'No credential options')); },
+                        preventSilentAccess: function() { return Promise.resolve(); },
+                        store: function() { return Promise.resolve(); }
+                    };
+                    try {
+                        Object.defineProperty(navigator, 'credentials', {
+                            value: credContainer,
+                            configurable: true,
+                            enumerable: true,
+                            writable: true
+                        });
+                    } catch (defCredErr) {
+                        try { navigator.credentials = credContainer; } catch (e2) {}
                     }
+                }
+
+                if (credContainer) {
+                    var origCredGet = (typeof credContainer.get === 'function') ? credContainer.get.bind(credContainer) : null;
+                    var origCredCreate = (typeof credContainer.create === 'function') ? credContainer.create.bind(credContainer) : null;
+
+                    credContainer.get = function(options) {
+                        var isPasskey = Boolean(options && options.publicKey);
+                        if (!isPasskey) {
+                            return origCredGet ? origCredGet(options) : Promise.reject(__cpMakeDomError('NotSupportedError', 'Unsupported credential request'));
+                        }
+                        var pk = options.publicKey;
+                        var rpId = pk.rpId || window.location.hostname || '';
+                        var allowIds = [];
+                        if (Array.isArray(pk.allowCredentials)) {
+                            for (var i = 0; i < pk.allowCredentials.length; i++) {
+                                if (pk.allowCredentials[i] && pk.allowCredentials[i].id) {
+                                    allowIds.push(__cpBufToB64Url(pk.allowCredentials[i].id));
+                                }
+                            }
+                        }
+
+                        var hasLocal = false;
+                        try {
+                            if (window.CpanelDownloader && typeof window.CpanelDownloader.hasMatchingWebAuthnPasskey === 'function') {
+                                hasLocal = Boolean(window.CpanelDownloader.hasMatchingWebAuthnPasskey(rpId, JSON.stringify(allowIds)));
+                            }
+                        } catch (chkErr) {}
+
+                        if (hasLocal) {
+                            return cpanelGetPasskey(options);
+                        }
+
+                        if (!window.isSecureContext || !origCredGet) {
+                            reportWebAuthnIssue('NotAllowedError', 'No local passkey saved for this site in Cpanel yet.', allowIds.length > 0);
+                            return Promise.reject(__cpMakeDomError('NotAllowedError', 'No passkey saved in Cpanel yet. Sign in with password/PIN first and add Fingerprint in site settings.'));
+                        }
+
+                        try {
+                            return origCredGet(options).catch(function(err) {
+                                var name = (err && err.name) ? err.name : 'Error';
+                                var msg = (err && err.message) ? err.message : String(err);
+                                if (isNativeWebAuthnBlocked(err)) {
+                                    reportWebAuthnIssue(name, msg, allowIds.length > 0);
+                                }
+                                throw err;
+                            });
+                        } catch (syncErr) {
+                            if (isNativeWebAuthnBlocked(syncErr)) {
+                                reportWebAuthnIssue(syncErr && syncErr.name, syncErr && syncErr.message, allowIds.length > 0);
+                            }
+                            throw syncErr;
+                        }
+                    };
+
+                    credContainer.create = function(options) {
+                        var isPasskey = Boolean(options && options.publicKey);
+                        if (!isPasskey) {
+                            return origCredCreate ? origCredCreate(options) : Promise.reject(__cpMakeDomError('NotSupportedError', 'Unsupported credential request'));
+                        }
+
+                        if (!window.isSecureContext || !origCredCreate) {
+                            return cpanelCreatePasskey(options);
+                        }
+
+                        try {
+                            return origCredCreate(options).catch(function(err) {
+                                if (isNativeWebAuthnBlocked(err)) {
+                                    return cpanelCreatePasskey(options);
+                                }
+                                throw err;
+                            });
+                        } catch (syncErr) {
+                            if (isNativeWebAuthnBlocked(syncErr)) {
+                                return cpanelCreatePasskey(options);
+                            }
+                            throw syncErr;
+                        }
+                    };
                 }
             })();
         """.trimIndent()
@@ -1199,24 +1458,58 @@ object WebDownloadHelper {
     }
 
     class CpanelDownloadBridge(
-        context: Context,
+        private val hostContext: Context,
         private val userAgentProvider: () -> String?,
         private val pageUrlProvider: () -> String?,
         private val onStatusMessage: (String) -> Unit,
-        private val onWebAuthnFallback: (pageUrl: String, reason: String) -> Unit = { _, _ -> }
+        private val onWebAuthnFallback: (pageUrl: String, reason: String) -> Unit = { _, _ -> },
+        private val onWebAuthnResponse: (reqId: String, resultJson: String) -> Unit = { _, _ -> }
     ) {
-        private val appContext = context.applicationContext
+        private val appContext = hostContext.applicationContext
 
         @JavascriptInterface
-        fun onWebAuthnIssue(pageUrl: String?, errorName: String?, errorMessage: String?) {
+        fun hasMatchingWebAuthnPasskey(rpId: String?, allowIdsJson: String?): Boolean {
+            return WebAuthnBridgeHelper.hasMatchingCredential(appContext, rpId, allowIdsJson)
+        }
+
+        @JavascriptInterface
+        fun createWebAuthnPasskey(reqId: String?, requestJson: String?, pageOrigin: String?, pageUrl: String?) {
+            val safeReqId = reqId ?: return
+            WebAuthnBridgeHelper.handleCreate(
+                context = hostContext,
+                requestJson = requestJson.orEmpty(),
+                pageOrigin = pageOrigin,
+                pageUrl = pageUrl ?: pageUrlProvider()
+            ) { outcome ->
+                onWebAuthnResponse(safeReqId, outcome.resultJson)
+            }
+        }
+
+        @JavascriptInterface
+        fun getWebAuthnPasskey(reqId: String?, requestJson: String?, pageOrigin: String?, pageUrl: String?) {
+            val safeReqId = reqId ?: return
+            WebAuthnBridgeHelper.handleGet(
+                context = hostContext,
+                requestJson = requestJson.orEmpty(),
+                pageOrigin = pageOrigin,
+                pageUrl = pageUrl ?: pageUrlProvider()
+            ) { outcome ->
+                onWebAuthnResponse(safeReqId, outcome.resultJson)
+            }
+        }
+
+        @JavascriptInterface
+        fun onWebAuthnIssue(pageUrl: String?, errorName: String?, errorMessage: String?, hasServerPasskeyIds: Boolean) {
             val resolvedUrl = pageUrl?.takeIf { it.isNotBlank() } ?: pageUrlProvider().orEmpty()
             val reason = when {
+                resolvedUrl.startsWith("http://", true) ->
+                    "No Cpanel fingerprint saved for this HTTP site yet. Log in once with PIN/password & add Fingerprint in site Settings."
+                hasServerPasskeyIds ->
+                    "This passkey was saved in Chrome. Tap Chrome Passkey now, OR log in once with PIN & add Fingerprint in site Settings so Cpanel unlocks directly."
                 errorName.equals("SecurityError", true) ->
                     "Site requires Chrome Passkey verification for this domain."
-                resolvedUrl.startsWith("http://", true) ->
-                    "Passkeys require HTTPS or Chrome Passkey verification."
                 !errorMessage.isNullOrBlank() ->
-                    "Passkey rejected by site; tap Chrome Passkey to continue."
+                    "Use Chrome Passkey now, or add Fingerprint inside site Settings to unlock directly in Cpanel."
                 else ->
                     "Use Chrome Passkey to verify your Fingerprint on this site."
             }
