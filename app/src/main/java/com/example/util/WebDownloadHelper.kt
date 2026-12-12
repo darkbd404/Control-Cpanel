@@ -692,7 +692,16 @@ object WebDownloadHelper {
                 window.__cpanelOnWebAuthnResult = function(reqId, payloadStr) {
                     try {
                         var pending = window.__cpanelWaPending && window.__cpanelWaPending[reqId];
-                        if (!pending) return;
+                        if (!pending) {
+                            for (var fi = 0; fi < window.frames.length; fi++) {
+                                try {
+                                    if (window.frames[fi] && typeof window.frames[fi].__cpanelOnWebAuthnResult === 'function') {
+                                        window.frames[fi].__cpanelOnWebAuthnResult(reqId, payloadStr);
+                                    }
+                                } catch (fe) {}
+                            }
+                            return;
+                        }
                         delete window.__cpanelWaPending[reqId];
 
                         var data = typeof payloadStr === 'string' ? JSON.parse(payloadStr) : payloadStr;
@@ -703,14 +712,15 @@ object WebDownloadHelper {
                             return;
                         }
 
-                        var proto = (window.PublicKeyCredential && window.PublicKeyCredential.prototype) || Object.prototype;
-                        var cred = Object.create(proto);
-                        cred.id = data.id;
-                        cred.rawId = __cpB64UrlToBuf(data.rawId);
-                        cred.type = 'public-key';
-                        cred.authenticatorAttachment = 'platform';
-                        cred.getClientExtensionResults = function() { return {}; };
-                        cred.toJSON = function() { return data; };
+                        // Plain object with own properties avoids WebIDL prototype getter "Illegal invocation" in Chromium WebView
+                        var cred = {
+                            id: String(data.id),
+                            rawId: __cpB64UrlToBuf(data.rawId),
+                            type: 'public-key',
+                            authenticatorAttachment: 'platform',
+                            getClientExtensionResults: function() { return {}; },
+                            toJSON: function() { return data; }
+                        };
 
                         if (data.kind === 'create') {
                             var clientDataBuf = __cpB64UrlToBuf(data.clientDataJSON);
