@@ -14,6 +14,7 @@ import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
 import com.example.util.LocalIconStorage
@@ -22,6 +23,7 @@ import com.example.util.UrlValidator
 import com.example.util.observeNetworkOnline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,7 +41,9 @@ import java.util.Locale
 data class BrowserLaunchRequest(
     val title: String,
     val url: String,
-    val appId: String? = null
+    val appId: String? = null,
+    val focusTabId: String? = null,
+    val openNewTab: Boolean = true
 )
 
 class CpanelViewModel(
@@ -105,6 +109,17 @@ class CpanelViewModel(
             initialValue = UserSettings(userId = userId)
         )
 
+    val savedTabs: StateFlow<List<SavedBrowserTab>> = repository.observeSavedTabs(userId)
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
     init {
         initializeWorkspace()
     }
@@ -162,7 +177,9 @@ class CpanelViewModel(
         val request = BrowserLaunchRequest(
             title = title.ifBlank { UrlValidator.displayHost(finalUrl) },
             url = finalUrl,
-            appId = appId
+            appId = appId,
+            focusTabId = null,
+            openNewTab = true
         )
         _activeBrowserSession.value = request
         if (!appId.isNullOrBlank()) {
@@ -171,6 +188,39 @@ class CpanelViewModel(
             }
         }
         return request
+    }
+
+    fun prepareResumeSavedTab(tab: SavedBrowserTab?): BrowserLaunchRequest? {
+        val tabs = savedTabs.value
+        val target = tab ?: tabs.firstOrNull { it.isActive } ?: tabs.firstOrNull() ?: return null
+        val request = BrowserLaunchRequest(
+            title = target.title.ifBlank { UrlValidator.displayHost(target.url) },
+            url = target.url,
+            appId = null,
+            focusTabId = target.id,
+            openNewTab = false
+        )
+        _activeBrowserSession.value = request
+        return request
+    }
+
+    fun persistBrowserTabs(tabs: List<SavedBrowserTab>) {
+        viewModelScope.launch(NonCancellable) {
+            repository.replaceSavedTabs(userId, tabs)
+        }
+    }
+
+    fun removeSavedTab(tabId: String) {
+        viewModelScope.launch {
+            repository.removeSavedTab(userId, tabId)
+        }
+    }
+
+    fun clearSavedTabs() {
+        viewModelScope.launch {
+            repository.clearSavedTabs(userId)
+            notify("Cleared recent browser tabs")
+        }
     }
 
     fun currentApps(): List<ManagedApp> = (appsState.value as? UiState.Success)?.data.orEmpty()
@@ -509,7 +559,8 @@ class CpanelViewModel(
                 val json = repository.exportBackupJson(
                     categories = currentCategories(),
                     apps = currentApps(),
-                    settings = settings.value
+                    settings = settings.value,
+                    savedTabs = savedTabs.value
                 )
                 withContext(Dispatchers.IO) {
                     appContext.contentResolver.openOutputStream(uri)?.use { out ->

@@ -31,6 +31,12 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.compose.animation.AnimatedVisibility
@@ -73,11 +79,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
@@ -103,6 +111,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +132,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.UserSettings
 import com.example.ui.components.CpanelCard
 import com.example.ui.components.GlassOutlineButton
@@ -154,6 +164,46 @@ private fun resolveDesktopChromeUserAgent(mobileUa: String): String {
     return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
 }
 
+private fun openInChromeCustomTab(
+    context: Context,
+    rawUrl: String,
+    toolbarColorArgb: Int,
+    onNotify: (String) -> Unit
+) {
+    val target = rawUrl.trim()
+    if (!UrlValidator.isSafeWebNavigation(target)) {
+        onNotify("Open a valid http:// or https:// website first.")
+        return
+    }
+    val uri = try {
+        Uri.parse(target)
+    } catch (_: Exception) {
+        onNotify("Invalid website URL.")
+        return
+    }
+    try {
+        val colorScheme = CustomTabColorSchemeParams.Builder()
+            .setToolbarColor(toolbarColorArgb)
+            .build()
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(colorScheme)
+            .setShowTitle(true)
+            .setUrlBarHidingEnabled(false)
+            .build()
+        customTabsIntent.launchUrl(context, uri)
+    } catch (_: Exception) {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) {
+            onNotify("Install or enable Chrome to complete Passkey verification.")
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebViewBrowserScreen(
@@ -162,6 +212,10 @@ fun WebViewBrowserScreen(
     appId: String?,
     settings: UserSettings,
     savedApps: List<ManagedApp> = emptyList(),
+    initialSavedTabs: List<SavedBrowserTab> = emptyList(),
+    focusTabId: String? = null,
+    openNewTabOnLaunch: Boolean = true,
+    onPersistTabs: (List<SavedBrowserTab>) -> Unit = {},
     onClose: () -> Unit,
     onEditApp: ((String) -> Unit)? = null,
     onQuickSaveUrl: ((title: String, url: String) -> Unit)? = null,
@@ -169,6 +223,7 @@ fun WebViewBrowserScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = LocalCpanelColors.current
     val focusManager = LocalFocusManager.current
     val addressFocusRequester = remember { FocusRequester() }
@@ -195,6 +250,7 @@ fun WebViewBrowserScreen(
     var addressFieldValue by remember(initialUrl) {
         mutableStateOf(TextFieldValue(initialUrl, TextRange(0, initialUrl.length)))
     }
+    var passkeyAssistState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var fullScreen by remember(settings.fullScreenBrowserDefault) { mutableStateOf(settings.fullScreenBrowserDefault) }
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -270,6 +326,15 @@ fun WebViewBrowserScreen(
             }
             userAgentString = if (desktop) desktopUa else mobileUa
         }
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+                WebSettingsCompat.setWebAuthenticationSupport(
+                    wv.settings,
+                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
+                )
+            }
+        } catch (_: Exception) {
+        }
         wv.setInitialScale(if (desktop) 50 else 0)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -300,6 +365,40 @@ fun WebViewBrowserScreen(
         wv.evaluateJavascript(js, null)
     }
 
+    fun buildSavedTabSnapshots(): List<SavedBrowserTab> {
+        val now = System.currentTimeMillis()
+        val persistable = tabs.filter { UrlValidator.isSafeWebNavigation(it.url) }
+        return persistable.mapIndexed { idx, tab ->
+            SavedBrowserTab(
+                id = tab.id,
+                title = tab.title.ifBlank { UrlValidator.displayHost(tab.url) }.take(100),
+                url = tab.url.take(2048),
+                desktopMode = tab.desktopMode,
+                sortOrder = idx,
+                isActive = tab.id == activeTabId,
+                updatedAt = now
+            )
+        }
+    }
+
+    fun persistTabsNow() {
+        onPersistTabs(buildSavedTabSnapshots())
+    }
+
+    fun activateTab(target: BrowserTabState) {
+        activeTabId = target.id
+        addressFieldValue = TextFieldValue(target.url, TextRange(0, target.url.length))
+        editingAddress = false
+        passkeyAssistState = null
+        if (!target.hasLoadedUrl && target.url.isNotBlank()) {
+            target.hasLoadedUrl = true
+            target.isLoading = true
+            target.loadProgress = 5
+            target.webView.loadUrl(target.url)
+        }
+        persistTabsNow()
+    }
+
     fun destroySingleTab(tab: BrowserTabState) {
         tab.pendingSslHandler?.cancel()
         tab.pendingSslHandler = null
@@ -314,6 +413,7 @@ fun WebViewBrowserScreen(
         if (idx < 0) return
         val removed = tabs[idx]
         if (tabs.size <= 1) {
+            persistTabsNow()
             onClose()
             return
         }
@@ -322,8 +422,9 @@ fun WebViewBrowserScreen(
         tabs.removeAt(idx)
         if (activeTabId == closingId) {
             val next = tabs.firstOrNull { it.id == openerId } ?: tabs[(idx - 1).coerceAtLeast(0)]
-            activeTabId = next.id
-            addressFieldValue = TextFieldValue(next.url, TextRange(0, next.url.length))
+            activateTab(next)
+        } else {
+            persistTabsNow()
         }
     }
 
@@ -332,9 +433,12 @@ fun WebViewBrowserScreen(
         targetUrl: String,
         makeActive: Boolean = true,
         openerTabId: String? = null,
-        windowTransport: WebView.WebViewTransport? = null
+        windowTransport: WebView.WebViewTransport? = null,
+        tabIdOverride: String? = null,
+        desktopModeOverride: Boolean? = null,
+        deferLoad: Boolean = false
     ): BrowserTabState {
-        val tabId = UUID.randomUUID().toString().take(8)
+        val tabId = tabIdOverride?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().take(8)
         val wv = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -344,14 +448,18 @@ fun WebViewBrowserScreen(
         val initialDisplayTitle = title.ifBlank {
             if (targetUrl.isNotBlank()) UrlValidator.displayHost(targetUrl) else "Loading..."
         }
+        val useDesktop = desktopModeOverride ?: settings.desktopModeEnabled
         val tab = BrowserTabState(
             id = tabId,
             webView = wv,
             initialTitle = initialDisplayTitle,
             initialUrl = targetUrl,
-            initialDesktopMode = settings.desktopModeEnabled,
+            initialDesktopMode = useDesktop,
             openerTabId = openerTabId
-        )
+        ).apply {
+            hasLoadedUrl = !deferLoad
+            isLoading = !deferLoad && targetUrl.isNotBlank()
+        }
 
         configureCommonWebSettings(wv, tab.desktopMode)
 
@@ -373,7 +481,12 @@ fun WebViewBrowserScreen(
                 context = context,
                 userAgentProvider = { if (tab.desktopMode) desktopUa else mobileUa },
                 pageUrlProvider = { tab.url },
-                onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } }
+                onStatusMessage = { msg -> mainHandler.post { onNotify(msg) } },
+                onWebAuthnFallback = { pageUrl, reason ->
+                    mainHandler.post {
+                        passkeyAssistState = pageUrl to reason
+                    }
+                }
             ),
             "CpanelDownloader"
         )
@@ -515,13 +628,18 @@ fun WebViewBrowserScreen(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                tab.hasLoadedUrl = true
                 tab.isLoading = true
                 tab.errorState = null
+                if (tab.id == activeTabId) {
+                    passkeyAssistState = null
+                }
                 if (!url.isNullOrBlank() && UrlValidator.isSafeWebNavigation(url)) {
                     tab.url = url
                     if (tab.id == activeTabId && !editingAddress) {
                         addressFieldValue = TextFieldValue(url, TextRange(0, url.length))
                     }
+                    persistTabsNow()
                 }
                 tab.canGoBack = view?.canGoBack() == true
                 tab.canGoForward = view?.canGoForward() == true
@@ -538,6 +656,7 @@ fun WebViewBrowserScreen(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                tab.hasLoadedUrl = true
                 tab.isLoading = false
                 tab.loadProgress = 100
                 CookieManager.getInstance().flush()
@@ -557,6 +676,7 @@ fun WebViewBrowserScreen(
                 if (settings.javascriptEnabled) {
                     view?.evaluateJavascript(WebDownloadHelper.buildBlobInterceptorInitScript(), null)
                 }
+                persistTabsNow()
             }
 
             override fun onReceivedError(
@@ -705,7 +825,7 @@ fun WebViewBrowserScreen(
 
         if (windowTransport != null) {
             windowTransport.webView = wv
-        } else if (targetUrl.isNotBlank()) {
+        } else if (!deferLoad && targetUrl.isNotBlank()) {
             wv.loadUrl(targetUrl)
         }
 
@@ -719,7 +839,59 @@ fun WebViewBrowserScreen(
 
     remember(Unit) {
         if (tabs.isEmpty()) {
-            createTab(initialTitle, initialUrl, makeActive = true)
+            val validSaved = initialSavedTabs.filter { UrlValidator.isSafeWebNavigation(it.url) }
+            validSaved.forEach { saved ->
+                createTab(
+                    title = saved.title,
+                    targetUrl = saved.url,
+                    makeActive = false,
+                    tabIdOverride = saved.id,
+                    desktopModeOverride = saved.desktopMode,
+                    deferLoad = true
+                )
+            }
+
+            val targetFocusTab = if (!openNewTabOnLaunch) {
+                tabs.firstOrNull { it.id == focusTabId }
+                    ?: tabs.firstOrNull { validSaved.any { s -> s.isActive && s.id == it.id } }
+                    ?: tabs.firstOrNull()
+            } else {
+                null
+            }
+
+            if (targetFocusTab != null) {
+                activeTabId = targetFocusTab.id
+                addressFieldValue = TextFieldValue(targetFocusTab.url, TextRange(0, targetFocusTab.url.length))
+                targetFocusTab.hasLoadedUrl = true
+                targetFocusTab.isLoading = true
+                targetFocusTab.loadProgress = 5
+                targetFocusTab.webView.loadUrl(targetFocusTab.url)
+            } else if (initialUrl.isNotBlank()) {
+                val normalizedTarget = initialUrl.trim().trimEnd('/').lowercase(Locale.ENGLISH)
+                val matchingSaved = tabs.firstOrNull {
+                    it.url.trim().trimEnd('/').lowercase(Locale.ENGLISH) == normalizedTarget
+                }
+                if (matchingSaved != null) {
+                    activeTabId = matchingSaved.id
+                    addressFieldValue = TextFieldValue(matchingSaved.url, TextRange(0, matchingSaved.url.length))
+                    matchingSaved.hasLoadedUrl = true
+                    matchingSaved.isLoading = true
+                    matchingSaved.loadProgress = 5
+                    matchingSaved.webView.loadUrl(matchingSaved.url)
+                } else {
+                    createTab(initialTitle, initialUrl, makeActive = true)
+                }
+            } else if (tabs.isNotEmpty()) {
+                val first = tabs.first()
+                activeTabId = first.id
+                addressFieldValue = TextFieldValue(first.url, TextRange(0, first.url.length))
+                first.hasLoadedUrl = true
+                first.isLoading = true
+                first.loadProgress = 5
+                first.webView.loadUrl(first.url)
+            } else {
+                createTab("My Domain", homeUrl, makeActive = true)
+            }
         }
         true
     }
@@ -787,13 +959,16 @@ fun WebViewBrowserScreen(
         activeTab.pendingSslHandler?.cancel()
         activeTab.pendingSslHandler = null
         activeTab.errorState = null
+        activeTab.hasLoadedUrl = true
         activeTab.url = resolvedTarget
         activeTab.isLoading = true
         activeTab.loadProgress = 5
+        passkeyAssistState = null
         addressFieldValue = TextFieldValue(resolvedTarget, TextRange(0, resolvedTarget.length))
         editingAddress = false
         focusManager.clearFocus()
         activeTab.webView.loadUrl(resolvedTarget)
+        persistTabsNow()
     }
 
     fun applyDesktopMode(enabled: Boolean) {
@@ -809,6 +984,7 @@ fun WebViewBrowserScreen(
         } else {
             activeTab.webView.reload()
         }
+        persistTabsNow()
         onNotify(if (enabled) "Desktop Mode ON (1280px view)" else "Mobile Mode ON")
     }
 
@@ -840,12 +1016,27 @@ fun WebViewBrowserScreen(
             }
             tabs.size > 1 -> closeTabById(activeTab.id)
             fullScreen -> fullScreen = false
-            else -> onClose()
+            else -> {
+                persistTabsNow()
+                onClose()
+            }
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                persistTabsNow()
+                CookieManager.getInstance().flush()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            persistTabsNow()
             fileUploadCallback?.onReceiveValue(null)
             fileUploadCallback = null
             tabs.forEach { destroySingleTab(it) }
@@ -881,7 +1072,10 @@ fun WebViewBrowserScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onClose,
+                            onClick = {
+                                persistTabsNow()
+                                onClose()
+                            },
                             modifier = Modifier.size(40.dp).testTag("webview_close_button")
                         ) {
                             Icon(
@@ -991,6 +1185,26 @@ fun WebViewBrowserScreen(
                             }
                         }
 
+                        // Passkey / Fingerprint Chrome Custom Tab button
+                        IconButton(
+                            onClick = {
+                                openInChromeCustomTab(
+                                    context = context,
+                                    rawUrl = activeTab.url.ifBlank { homeUrl },
+                                    toolbarColorArgb = colors.navBarBg.toArgb(),
+                                    onNotify = onNotify
+                                )
+                            },
+                            modifier = Modifier.size(36.dp).testTag("webview_passkey_chrome_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Fingerprint,
+                                contentDescription = "Open with Chrome Passkey & Fingerprint",
+                                tint = if (passkeyAssistState != null) colors.accentStart else Color(0xFF38BDF8),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
                         // Ad Blocker Shield button + blocked count badge
                         IconButton(
                             onClick = {
@@ -998,14 +1212,14 @@ fun WebViewBrowserScreen(
                                 onNotify(if (adBlockActive) "Ad Blocker ON" else "Ad Blocker OFF")
                                 activeTab.webView.reload()
                             },
-                            modifier = Modifier.size(38.dp).testTag("webview_adblock_toggle")
+                            modifier = Modifier.size(36.dp).testTag("webview_adblock_toggle")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.Shield,
                                     contentDescription = "Toggle Ad Blocker",
                                     tint = if (adBlockActive) colors.onlineGreen else colors.textMuted,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 if (adBlockActive && activeTab.blockedAdsCount > 0) {
                                     Text(
@@ -1022,13 +1236,13 @@ fun WebViewBrowserScreen(
                         // Desktop / Mobile Mode toggle
                         IconButton(
                             onClick = { applyDesktopMode(!activeTab.desktopMode) },
-                            modifier = Modifier.size(38.dp).testTag("webview_desktop_toggle")
+                            modifier = Modifier.size(36.dp).testTag("webview_desktop_toggle")
                         ) {
                             Icon(
                                 imageVector = if (activeTab.desktopMode) Icons.Filled.Computer else Icons.Filled.Smartphone,
                                 contentDescription = "Toggle desktop view",
                                 tint = if (activeTab.desktopMode) colors.accentStart else colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -1063,6 +1277,81 @@ fun WebViewBrowserScreen(
                                 navigateActiveTab(addressFieldValue.text)
                             }
                         )
+                    }
+
+                    // Passkey Assist Banner (auto-shown if site WebAuthn rejects embedded WebView)
+                    AnimatedVisibility(
+                        visible = passkeyAssistState != null,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        passkeyAssistState?.let { (assistUrl, assistReason) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0E223D))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Fingerprint,
+                                    contentDescription = null,
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = assistReason,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    onClick = {
+                                        openInChromeCustomTab(
+                                            context = context,
+                                            rawUrl = assistUrl,
+                                            toolbarColorArgb = colors.navBarBg.toArgb(),
+                                            onNotify = onNotify
+                                        )
+                                        passkeyAssistState = null
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.accentMid
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "Chrome Passkey",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { passkeyAssistState = null },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss passkey banner",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // Loading Progress Bar with % Percentage Indicator
@@ -1268,9 +1557,12 @@ fun WebViewBrowserScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     GlassOutlineButton(
-                                        text = "Home",
+                                        text = "App Home",
                                         icon = Icons.Filled.Home,
-                                        onClick = { navigateActiveTab(homeUrl) },
+                                        onClick = {
+                                            persistTabsNow()
+                                            onClose()
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -1366,12 +1658,15 @@ fun WebViewBrowserScreen(
                     }
 
                     IconButton(
-                        onClick = { navigateActiveTab(homeUrl) },
+                        onClick = {
+                            persistTabsNow()
+                            onClose()
+                        },
                         modifier = Modifier.size(48.dp).testTag("webview_home_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Home,
-                            contentDescription = "Open homepage",
+                            contentDescription = "Return to App Home",
                             tint = colors.accentStart
                         )
                     }
@@ -1403,9 +1698,7 @@ fun WebViewBrowserScreen(
                 onSelectTab = { selectedId ->
                     val target = tabs.firstOrNull { it.id == selectedId }
                     if (target != null) {
-                        activeTabId = selectedId
-                        addressFieldValue = TextFieldValue(target.url, TextRange(0, target.url.length))
-                        editingAddress = false
+                        activateTab(target)
                     }
                     showTabsSheet = false
                 },
@@ -1417,6 +1710,7 @@ fun WebViewBrowserScreen(
                 },
                 onNewTab = { title, url ->
                     createTab(title, url, makeActive = true)
+                    persistTabsNow()
                     editingAddress = false
                     showTabsSheet = false
                 },

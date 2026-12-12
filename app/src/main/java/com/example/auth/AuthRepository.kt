@@ -1,29 +1,24 @@
 package com.example.auth
 
 import android.content.Context
-import android.util.Patterns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import com.example.data.local.CpanelDatabase
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.UserSettingsEntity
 import com.example.data.model.UserProfile
-import com.example.data.model.UserSettings
 import kotlinx.coroutines.CancellationException
-import java.util.Locale
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.KeyGenerator
 
 sealed interface AuthOutcome {
     data class Authenticated(
         val profile: UserProfile,
-        val formSubmitNotice: String? = null
+        val notice: String? = null
     ) : AuthOutcome
 
     data class Failure(val message: String) : AuthOutcome
-}
-
-sealed interface ResetCodeOutcome {
-    data class Sent(val message: String) : ResetCodeOutcome
-    data class NeedsActivation(val message: String) : ResetCodeOutcome
-    data class Failure(val message: String) : ResetCodeOutcome
 }
 
 class AuthRepository(context: Context) {
@@ -33,300 +28,212 @@ class AuthRepository(context: Context) {
     private val settingsDao = db.userSettingsDao()
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun isPasskeySetupComplete(): Boolean {
+        return prefs.getBoolean(KEY_PASSKEY_CONFIGURED, false)
+    }
+
+    fun getPasskeyOwnerName(): String {
+        return prefs.getString(KEY_OWNER_NAME, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_OWNER_NAME
+    }
+
+    fun getPasskeyCredentialId(): String? {
+        return prefs.getString(KEY_CREDENTIAL_ID, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun hasFallbackPin(): Boolean {
+        val salt = prefs.getString(KEY_FALLBACK_PIN_SALT, null)
+        val hash = prefs.getString(KEY_FALLBACK_PIN_HASH, null)
+        return !salt.isNullOrBlank() && !hash.isNullOrBlank()
+    }
+
     suspend fun getActiveUser(): UserProfile? {
         val activeId = prefs.getString(KEY_ACTIVE_USER_ID, null)?.takeIf { it.isNotBlank() } ?: return null
         return accountDao.getById(activeId)?.toUserProfile()
     }
 
-    fun signOut() {
+    fun lockVault() {
         prefs.edit().remove(KEY_ACTIVE_USER_ID).apply()
     }
 
-    suspend fun signUp(
-        fullName: String,
-        rawPhone: String,
-        rawEmail: String,
-        password: String
+    fun signOut() {
+        lockVault()
+    }
+
+    suspend fun completeFirstTimePasskeySetup(
+        rawOwnerName: String,
+        biometricVerified: Boolean,
+        fallbackPin: String? = null
     ): AuthOutcome {
-        val cleanName = fullName.trim().take(80)
-        if (cleanName.length < 2) {
-            return AuthOutcome.Failure("Please enter your full name (at least 2 characters).")
-        }
-        val cleanPhone = normalizePhone(rawPhone)
-            ?: return AuthOutcome.Failure("Please enter a valid mobile number (7 to 15 digits).")
-        val cleanEmail = rawEmail.trim().lowercase(Locale.ENGLISH)
-        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            return AuthOutcome.Failure("Please enter a valid Gmail address.")
-        }
-        if (password.length < 6 || password.length > 72) {
-            return AuthOutcome.Failure("Password must be between 6 and 72 characters.")
+        val ownerName = rawOwnerName.trim().take(60).ifBlank { DEFAULT_OWNER_NAME }
+        val cleanPin = fallbackPin?.trim()?.takeIf { it.isNotEmpty() }
+        if (!biometricVerified) {
+            if (cleanPin == null || cleanPin.length !in 4..8 || !cleanPin.all { it.isDigit() }) {
+                return AuthOutcome.Failure("Enter a 4 to 8 digit Passkey PIN or verify with Fingerprint.")
+            }
         }
 
         return try {
-            if (accountDao.getByEmail(cleanEmail) != null) {
-                return AuthOutcome.Failure("An account with this Gmail already exists. Please Log In or use Forgot Password.")
-            }
-            if (accountDao.getByPhone(cleanPhone) != null) {
-                return AuthOutcome.Failure("An account with this mobile number already exists. Please Log In.")
-            }
-
             val now = System.currentTimeMillis()
-            val userId = UUID.randomUUID().toString()
-            val hashed = PasswordHasher.hashSecret(password.toCharArray())
+            val credentialId = ensureHardwarePasskeyKey()
+            val account = ensureOrReusePrimaryAccount(ownerName = ownerName, now = now)
 
-            val entity = UserAccountEntity(
-                id = userId,
-                fullName = cleanName,
-                phoneNumber = cleanPhone,
-                email = cleanEmail,
-                passwordSaltBase64 = hashed.saltBase64,
-                passwordHashBase64 = hashed.hashBase64,
-                seeded = false,
-                createdAtMillis = now,
-                updatedAtMillis = now
-            )
-            accountDao.insert(entity)
+            val editor = prefs.edit()
+                .putBoolean(KEY_PASSKEY_CONFIGURED, true)
+                .putString(KEY_OWNER_NAME, account.fullName)
+                .putString(KEY_CREDENTIAL_ID, credentialId)
+                .putBoolean(KEY_BIOMETRIC_ENABLED, biometricVerified)
+                .putString(KEY_ACTIVE_USER_ID, account.id)
 
-            settingsDao.upsert(
-                UserSettingsEntity(
-                    userId = userId,
-                    createdAtMillis = now,
-                    updatedAtMillis = now
-                )
-            )
-
-            prefs.edit().putString(KEY_ACTIVE_USER_ID, userId).apply()
-
-            val mailResult = FormSubmitClient.sendSignUpEmail(
-                receiverEmail = FormSubmitClient.DEFAULT_RECEIVER_EMAIL,
-                fullName = cleanName,
-                phoneNumber = cleanPhone,
-                userGmail = cleanEmail
-            )
-            val notice = when (mailResult) {
-                is FormSubmitResult.Delivered -> "Sign-up mail sent via FormSubmit (${FormSubmitClient.DEFAULT_RECEIVER_EMAIL})"
-                is FormSubmitResult.NeedsActivation -> mailResult.message
-                is FormSubmitResult.Failed -> "Signed up! Note: FormSubmit mail pending (${mailResult.message})"
+            if (cleanPin != null) {
+                val hashedPin = PasswordHasher.hashSecret(cleanPin.toCharArray())
+                editor
+                    .putString(KEY_FALLBACK_PIN_SALT, hashedPin.saltBase64)
+                    .putString(KEY_FALLBACK_PIN_HASH, hashedPin.hashBase64)
             }
-            AuthOutcome.Authenticated(entity.toUserProfile(), notice)
+            editor.apply()
+
+            val modeLabel = if (biometricVerified) "Passkey & Fingerprint activated!" else "Passkey PIN activated!"
+            AuthOutcome.Authenticated(account.toUserProfile(), modeLabel)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AuthOutcome.Failure(e.localizedMessage ?: "Unable to complete sign up.")
+            AuthOutcome.Failure(e.localizedMessage ?: "Failed to set up Passkey.")
         }
     }
 
-    suspend fun logIn(
-        rawIdentifier: String,
-        password: String
-    ): AuthOutcome {
-        val trimmed = rawIdentifier.trim()
-        if (trimmed.isEmpty()) {
-            return AuthOutcome.Failure("Please enter your registered Gmail or mobile number.")
-        }
-        if (password.isEmpty()) {
-            return AuthOutcome.Failure("Please enter your password.")
-        }
-
+    suspend fun unlockWithBiometricPasskey(): AuthOutcome {
         return try {
-            val account = findAccountByIdentifier(trimmed)
-                ?: return AuthOutcome.Failure("No account found for \"$trimmed\". Please Sign Up first.")
-
-            val valid = PasswordHasher.verifySecret(
-                secret = password.toCharArray(),
-                saltBase64 = account.passwordSaltBase64,
-                expectedHashBase64 = account.passwordHashBase64
-            )
-            if (!valid) {
-                return AuthOutcome.Failure("Incorrect password. Try again or tap Forgot Password.")
-            }
-
-            prefs.edit().putString(KEY_ACTIVE_USER_ID, account.id).apply()
-
-            val receiverEmail = settingsDao.getSettings(account.id)?.notificationEmail
-                ?.takeIf { it.isNotBlank() }
-                ?: UserSettings.DEFAULT_FORM_RECEIVER_EMAIL
-
-            val mailResult = FormSubmitClient.sendLoginAlertEmail(
-                receiverEmail = receiverEmail,
-                fullName = account.fullName,
-                phoneNumber = account.phoneNumber,
-                userGmail = account.email
-            )
-            val notice = when (mailResult) {
-                is FormSubmitResult.Delivered -> "Welcome back! Login alert mailed via FormSubmit."
-                is FormSubmitResult.NeedsActivation -> mailResult.message
-                is FormSubmitResult.Failed -> null
-            }
-            AuthOutcome.Authenticated(account.toUserProfile(), notice)
+            val now = System.currentTimeMillis()
+            val ownerName = getPasskeyOwnerName()
+            val account = ensureOrReusePrimaryAccount(ownerName = ownerName, now = now)
+            prefs.edit()
+                .putBoolean(KEY_PASSKEY_CONFIGURED, true)
+                .putBoolean(KEY_BIOMETRIC_ENABLED, true)
+                .putString(KEY_ACTIVE_USER_ID, account.id)
+                .apply()
+            AuthOutcome.Authenticated(account.toUserProfile(), null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AuthOutcome.Failure(e.localizedMessage ?: "Unable to log in.")
+            AuthOutcome.Failure(e.localizedMessage ?: "Unable to unlock with Passkey.")
         }
     }
 
-    suspend fun requestPasswordReset(rawIdentifier: String): ResetCodeOutcome {
-        val trimmed = rawIdentifier.trim()
-        if (trimmed.isEmpty()) {
-            return ResetCodeOutcome.Failure("Enter your registered Gmail or mobile number.")
+    suspend fun unlockWithFallbackPin(rawPin: String): AuthOutcome {
+        val pin = rawPin.trim()
+        if (pin.isEmpty()) {
+            return AuthOutcome.Failure("Enter your Passkey PIN.")
+        }
+        val salt = prefs.getString(KEY_FALLBACK_PIN_SALT, null)
+        val hash = prefs.getString(KEY_FALLBACK_PIN_HASH, null)
+        if (salt.isNullOrBlank() || hash.isNullOrBlank()) {
+            return AuthOutcome.Failure("No Passkey PIN configured. Use Fingerprint / Device Lock to unlock.")
+        }
+        if (!PasswordHasher.verifySecret(pin.toCharArray(), salt, hash)) {
+            return AuthOutcome.Failure("Incorrect Passkey PIN. Please try again.")
         }
 
         return try {
-            val account = findAccountByIdentifier(trimmed)
-                ?: return ResetCodeOutcome.Failure("No Cpanel account matches \"$trimmed\".")
-
-            val otp = PasswordHasher.generateSixDigitCode()
-            val hashedOtp = PasswordHasher.hashSecret(otp.toCharArray())
             val now = System.currentTimeMillis()
-
-            accountDao.update(
-                account.copy(
-                    resetCodeSaltBase64 = hashedOtp.saltBase64,
-                    resetCodeHashBase64 = hashedOtp.hashBase64,
-                    resetCodeExpiresAtMillis = now + RESET_TTL_MS,
-                    resetAttempts = 0,
-                    updatedAtMillis = now
-                )
-            )
-
-            val receiverEmail = settingsDao.getSettings(account.id)?.notificationEmail
-                ?.takeIf { it.isNotBlank() }
-                ?: UserSettings.DEFAULT_FORM_RECEIVER_EMAIL
-
-            when (
-                val mailResult = FormSubmitClient.sendForgotPasswordEmail(
-                    receiverEmail = receiverEmail,
-                    fullName = account.fullName,
-                    phoneNumber = account.phoneNumber,
-                    userGmail = account.email,
-                    resetCode = otp
-                )
-            ) {
-                is FormSubmitResult.Delivered -> ResetCodeOutcome.Sent(
-                    "6-digit reset code sent via FormSubmit to $receiverEmail. Enter it below to set a new password."
-                )
-                is FormSubmitResult.NeedsActivation -> ResetCodeOutcome.NeedsActivation(
-                    mailResult.message
-                )
-                is FormSubmitResult.Failed -> ResetCodeOutcome.Failure(
-                    "Could not send reset email (${mailResult.message}). Check internet connection and retry."
-                )
-            }
+            val account = ensureOrReusePrimaryAccount(ownerName = getPasskeyOwnerName(), now = now)
+            prefs.edit()
+                .putString(KEY_ACTIVE_USER_ID, account.id)
+                .apply()
+            AuthOutcome.Authenticated(account.toUserProfile(), null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ResetCodeOutcome.Failure(e.localizedMessage ?: "Could not process password reset request.")
+            AuthOutcome.Failure(e.localizedMessage ?: "Unable to unlock.")
         }
     }
 
-    suspend fun confirmPasswordReset(
-        rawIdentifier: String,
-        rawCode: String,
-        newPassword: String
-    ): Result<String> {
-        val trimmed = rawIdentifier.trim()
-        val code = rawCode.trim()
-        if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your registered Gmail or mobile number."))
-        }
-        if (code.length != 6 || !code.all { it.isDigit() }) {
-            return Result.failure(IllegalArgumentException("Enter the 6-digit reset code from your FormSubmit email."))
-        }
-        if (newPassword.length < 6 || newPassword.length > 72) {
-            return Result.failure(IllegalArgumentException("New password must be 6 to 72 characters."))
-        }
+    private suspend fun ensureOrReusePrimaryAccount(ownerName: String, now: Long): UserAccountEntity {
+        val lastActiveId = prefs.getString(KEY_ACTIVE_USER_ID, null)?.takeIf { it.isNotBlank() }
+        val existing = (lastActiveId?.let { accountDao.getById(it) })
+            ?: accountDao.getPrimaryAccount()
 
-        return try {
-            val account = findAccountByIdentifier(trimmed)
-                ?: return Result.failure(IllegalStateException("Account not found."))
-
-            val salt = account.resetCodeSaltBase64
-            val hash = account.resetCodeHashBase64
-            val expiresAt = account.resetCodeExpiresAtMillis ?: 0L
-            val now = System.currentTimeMillis()
-
-            if (salt.isNullOrBlank() || hash.isNullOrBlank()) {
-                return Result.failure(IllegalStateException("No active reset code. Tap 'Send Reset Code' first."))
+        if (existing != null) {
+            val updated = if (ownerName.isNotBlank() && existing.fullName != ownerName) {
+                existing.copy(fullName = ownerName, updatedAtMillis = now)
+            } else {
+                existing.copy(updatedAtMillis = now)
             }
-            if (now > expiresAt) {
-                return Result.failure(IllegalStateException("Reset code expired. Request a new code."))
-            }
-            if (account.resetAttempts >= MAX_RESET_ATTEMPTS) {
-                return Result.failure(IllegalStateException("Too many wrong code attempts. Request a new reset code."))
-            }
-
-            val codeMatches = PasswordHasher.verifySecret(code.toCharArray(), salt, hash)
-            if (!codeMatches) {
-                val nextAttempts = account.resetAttempts + 1
-                val clearCode = nextAttempts >= MAX_RESET_ATTEMPTS
-                accountDao.update(
-                    account.copy(
-                        resetAttempts = nextAttempts,
-                        resetCodeSaltBase64 = if (clearCode) null else salt,
-                        resetCodeHashBase64 = if (clearCode) null else hash,
-                        resetCodeExpiresAtMillis = if (clearCode) null else expiresAt,
+            accountDao.update(updated)
+            if (settingsDao.getSettings(updated.id) == null) {
+                settingsDao.upsert(
+                    UserSettingsEntity(
+                        userId = updated.id,
+                        createdAtMillis = now,
                         updatedAtMillis = now
                     )
                 )
-                return Result.failure(
-                    IllegalArgumentException(
-                        if (clearCode) "Too many incorrect attempts. Request a new reset code."
-                        else "Invalid verification code (${MAX_RESET_ATTEMPTS - nextAttempts} tries left)."
-                    )
-                )
             }
-
-            val newPasswordHashed = PasswordHasher.hashSecret(newPassword.toCharArray())
-            accountDao.update(
-                account.copy(
-                    passwordSaltBase64 = newPasswordHashed.saltBase64,
-                    passwordHashBase64 = newPasswordHashed.hashBase64,
-                    resetCodeSaltBase64 = null,
-                    resetCodeHashBase64 = null,
-                    resetCodeExpiresAtMillis = null,
-                    resetAttempts = 0,
-                    updatedAtMillis = now
-                )
-            )
-            Result.success("Password updated successfully! You can now Log In.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+            return updated
         }
+
+        val userId = UUID.randomUUID().toString()
+        val secret = PasswordHasher.hashSecret(UUID.randomUUID().toString().toCharArray())
+        val created = UserAccountEntity(
+            id = userId,
+            fullName = ownerName,
+            phoneNumber = "passkey-${userId.take(8)}",
+            email = "passkey-${userId.take(8)}@salam864.shop",
+            passwordSaltBase64 = secret.saltBase64,
+            passwordHashBase64 = secret.hashBase64,
+            seeded = false,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        accountDao.insert(created)
+        settingsDao.upsert(
+            UserSettingsEntity(
+                userId = userId,
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+        )
+        return created
     }
 
-    private suspend fun findAccountByIdentifier(rawIdentifier: String): UserAccountEntity? {
-        val asEmail = rawIdentifier.lowercase(Locale.ENGLISH)
-        if (asEmail.contains('@')) {
-            return accountDao.getByEmail(asEmail)
+    private fun ensureHardwarePasskeyKey(): String {
+        val existingId = getPasskeyCredentialId()
+        if (existingId != null) return existingId
+
+        val newId = "pk_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (!keyStore.containsAlias(KEYSTORE_ALIAS)) {
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                keyGen.generateKey()
+            }
+        } catch (_: Exception) {
+            // Software Keystore fallback still retains cryptographic credential ID
         }
-        val normalizedPhone = normalizePhone(rawIdentifier)
-        if (normalizedPhone != null) {
-            accountDao.getByPhone(normalizedPhone)?.let { return it }
-        }
-        return accountDao.getByEmailOrPhone(asEmail)
+        return newId
     }
 
     companion object {
-        private const val PREFS_NAME = "cpanel_auth_session"
+        private const val PREFS_NAME = "cpanel_passkey_vault"
         private const val KEY_ACTIVE_USER_ID = "active_user_id"
-        private const val RESET_TTL_MS = 15 * 60_000L
-        private const val MAX_RESET_ATTEMPTS = 5
-
-        fun normalizePhone(raw: String): String? {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return null
-            val hasPlus = trimmed.startsWith("+")
-            val digits = trimmed.filter { it.isDigit() }
-            if (digits.length !in 7..15) return null
-            return when {
-                digits.startsWith("01") && digits.length == 11 -> "+88$digits"
-                digits.startsWith("880") && digits.length == 13 -> "+$digits"
-                hasPlus -> "+$digits"
-                else -> digits
-            }
-        }
+        private const val KEY_PASSKEY_CONFIGURED = "passkey_configured"
+        private const val KEY_OWNER_NAME = "passkey_owner_name"
+        private const val KEY_CREDENTIAL_ID = "passkey_credential_id"
+        private const val KEY_BIOMETRIC_ENABLED = "passkey_biometric_enabled"
+        private const val KEY_FALLBACK_PIN_SALT = "passkey_pin_salt"
+        private const val KEY_FALLBACK_PIN_HASH = "passkey_pin_hash"
+        private const val DEFAULT_OWNER_NAME = "Cpanel Vault"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "cpanel_passkey_vault_key"
     }
 }

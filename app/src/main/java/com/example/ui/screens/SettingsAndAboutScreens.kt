@@ -516,10 +516,10 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
             containerColor = colors.cardSurface,
-            title = { Text("Sign out of Cpanel?", color = colors.textPrimary) },
+            title = { Text("Lock Cpanel Vault?", color = colors.textPrimary) },
             text = {
                 Text(
-                    "Your saved apps, domains, and categories remain safely stored for this Cpanel account.",
+                    "Your saved apps, domains, categories, and recent tabs remain safely stored. Unlock anytime with your Passkey or Fingerprint.",
                     color = colors.textSecondary
                 )
             },

@@ -34,22 +34,21 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockReset
-import androidx.compose.material.icons.filled.Login
-import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,8 +61,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,14 +89,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.auth.AuthOutcome
 import com.example.auth.AuthRepository
-import com.example.auth.FormSubmitClient
-import com.example.auth.ResetCodeOutcome
+import com.example.auth.DevicePasskeyAvailability
+import com.example.auth.PasskeyBiometricHelper
+import com.example.auth.PasskeyBiometricHelper.findFragmentActivity
 import com.example.data.model.UserProfile
 import com.example.ui.components.AnimatedServerGif
 import com.example.ui.components.CpanelBrandLogo
@@ -146,7 +149,7 @@ fun SplashScreen(
 
     LaunchedEffect(Unit) {
         started = true
-        delay(1400L)
+        delay(1200L)
         onFinished()
     }
 
@@ -287,44 +290,151 @@ fun SplashScreen(
     }
 }
 
-private enum class AuthFlowMode { SIGN_UP, LOG_IN, FORGOT_PASSWORD }
-
 @Composable
 fun AuthScreen(
     authRepository: AuthRepository,
-    onAuthenticated: (profile: UserProfile, formSubmitNotice: String?) -> Unit,
+    onAuthenticated: (profile: UserProfile, notice: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = LocalCpanelColors.current
     val scope = rememberCoroutineScope()
 
-    var flowMode by remember { mutableStateOf(AuthFlowMode.SIGN_UP) }
+    val isConfigured = remember { authRepository.isPasskeySetupComplete() }
+    val hasBackupPin = remember { authRepository.hasFallbackPin() }
+    val credentialId = remember { authRepository.getPasskeyCredentialId() }
+    var availability by remember { mutableStateOf(PasskeyBiometricHelper.checkAvailability(context)) }
 
-    // Sign Up inputs
-    var signUpName by remember { mutableStateOf("") }
-    var signUpPhone by remember { mutableStateOf("") }
-    var signUpGmail by remember { mutableStateOf("") }
-    var signUpPassword by remember { mutableStateOf("") }
-    var showSignUpPassword by remember { mutableStateOf(false) }
-
-    // Log In inputs
-    var loginIdentifier by remember { mutableStateOf("") }
-    var loginPassword by remember { mutableStateOf("") }
-    var showLoginPassword by remember { mutableStateOf(false) }
-
-    // Forgot Password inputs
-    var forgotIdentifier by remember { mutableStateOf("") }
-    var resetCodeSent by remember { mutableStateOf(false) }
-    var resetCodeInput by remember { mutableStateOf("") }
-    var resetNewPassword by remember { mutableStateOf("") }
-    var showResetPassword by remember { mutableStateOf(false) }
-
+    var ownerLabel by remember {
+        mutableStateOf(
+            if (isConfigured) authRepository.getPasskeyOwnerName() else "Cpanel Admin"
+        )
+    }
+    var passkeyPinInput by remember { mutableStateOf("") }
+    var showPinInput by remember { mutableStateOf(false) }
+    var showBackupPinSetup by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
+    var autoPromptTriggered by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { visible = true }
+    val pulseTransition = rememberInfiniteTransition(label = "fp_pulse")
+    val fpRingScale by pulseTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "fp_ring_scale"
+    )
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                availability = PasskeyBiometricHelper.checkAvailability(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun triggerBiometricPasskey(isSetupFlow: Boolean) {
+        if (isLoading) return
+        errorMessage = null
+        infoMessage = null
+
+        val activity = context.findFragmentActivity()
+        if (activity == null) {
+            errorMessage = "Unable to access biometric host window. Use Passkey PIN below."
+            return
+        }
+        if (availability != DevicePasskeyAvailability.READY) {
+            errorMessage = "Fingerprint or screen lock is not enrolled yet. Enroll in Settings or use a Passkey PIN."
+            return
+        }
+
+        val title = if (isSetupFlow) {
+            "Setup Cpanel Passkey"
+        } else {
+            "Passkey & Fingerprint Login"
+        }
+        val subtitle = if (isSetupFlow) {
+            "Touch fingerprint sensor or verify device lock to activate your Passkey"
+        } else {
+            "Verify fingerprint or device Passkey to unlock ${authRepository.getPasskeyOwnerName()}"
+        }
+
+        isLoading = true
+        PasskeyBiometricHelper.launchPrompt(
+            activity = activity,
+            title = title,
+            subtitle = subtitle,
+            onSuccess = {
+                scope.launch {
+                    val outcome = if (isSetupFlow) {
+                        authRepository.completeFirstTimePasskeySetup(
+                            rawOwnerName = ownerLabel,
+                            biometricVerified = true,
+                            fallbackPin = passkeyPinInput.takeIf { showBackupPinSetup && it.isNotBlank() }
+                        )
+                    } else {
+                        authRepository.unlockWithBiometricPasskey()
+                    }
+                    isLoading = false
+                    when (outcome) {
+                        is AuthOutcome.Authenticated -> onAuthenticated(outcome.profile, outcome.notice)
+                        is AuthOutcome.Failure -> errorMessage = outcome.message
+                    }
+                }
+            },
+            onError = { err ->
+                isLoading = false
+                errorMessage = err
+            },
+            onCancelled = {
+                isLoading = false
+                infoMessage = "Tap the Fingerprint button anytime to unlock."
+            }
+        )
+    }
+
+    fun submitPinSetupOrUnlock() {
+        if (isLoading) return
+        errorMessage = null
+        infoMessage = null
+        isLoading = true
+        scope.launch {
+            val outcome = if (!isConfigured) {
+                authRepository.completeFirstTimePasskeySetup(
+                    rawOwnerName = ownerLabel,
+                    biometricVerified = false,
+                    fallbackPin = passkeyPinInput
+                )
+            } else {
+                authRepository.unlockWithFallbackPin(passkeyPinInput)
+            }
+            isLoading = false
+            when (outcome) {
+                is AuthOutcome.Authenticated -> onAuthenticated(outcome.profile, outcome.notice)
+                is AuthOutcome.Failure -> errorMessage = outcome.message
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        visible = true
+    }
+
+    LaunchedEffect(isConfigured, availability) {
+        if (isConfigured && availability == DevicePasskeyAvailability.READY && !autoPromptTriggered) {
+            autoPromptTriggered = true
+            delay(250L)
+            triggerBiometricPasskey(isSetupFlow = false)
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = colors.textPrimary,
@@ -337,96 +447,6 @@ fun AuthScreen(
         focusedLabelColor = colors.accentStart,
         unfocusedLabelColor = colors.textSecondary
     )
-
-    fun switchMode(next: AuthFlowMode) {
-        if (isLoading) return
-        flowMode = next
-        errorMessage = null
-        infoMessage = null
-    }
-
-    fun submitSignUp() {
-        errorMessage = null
-        infoMessage = null
-        isLoading = true
-        scope.launch {
-            val outcome = authRepository.signUp(
-                fullName = signUpName,
-                rawPhone = signUpPhone,
-                rawEmail = signUpGmail,
-                password = signUpPassword
-            )
-            isLoading = false
-            when (outcome) {
-                is AuthOutcome.Authenticated -> onAuthenticated(outcome.profile, outcome.formSubmitNotice)
-                is AuthOutcome.Failure -> errorMessage = outcome.message
-            }
-        }
-    }
-
-    fun submitLogIn() {
-        errorMessage = null
-        infoMessage = null
-        isLoading = true
-        scope.launch {
-            val outcome = authRepository.logIn(
-                rawIdentifier = loginIdentifier,
-                password = loginPassword
-            )
-            isLoading = false
-            when (outcome) {
-                is AuthOutcome.Authenticated -> onAuthenticated(outcome.profile, outcome.formSubmitNotice)
-                is AuthOutcome.Failure -> errorMessage = outcome.message
-            }
-        }
-    }
-
-    fun sendForgotPasswordCode() {
-        errorMessage = null
-        infoMessage = null
-        isLoading = true
-        scope.launch {
-            val outcome = authRepository.requestPasswordReset(forgotIdentifier)
-            isLoading = false
-            when (outcome) {
-                is ResetCodeOutcome.Sent -> {
-                    resetCodeSent = true
-                    infoMessage = outcome.message
-                }
-                is ResetCodeOutcome.NeedsActivation -> {
-                    resetCodeSent = true
-                    infoMessage = outcome.message
-                }
-                is ResetCodeOutcome.Failure -> errorMessage = outcome.message
-            }
-        }
-    }
-
-    fun confirmForgotPasswordReset() {
-        errorMessage = null
-        infoMessage = null
-        isLoading = true
-        scope.launch {
-            val result = authRepository.confirmPasswordReset(
-                rawIdentifier = forgotIdentifier,
-                rawCode = resetCodeInput,
-                newPassword = resetNewPassword
-            )
-            isLoading = false
-            result.onSuccess { successText ->
-                val cleanIdentifier = forgotIdentifier.trim()
-                resetCodeSent = false
-                resetCodeInput = ""
-                resetNewPassword = ""
-                loginIdentifier = cleanIdentifier
-                loginPassword = ""
-                flowMode = AuthFlowMode.LOG_IN
-                infoMessage = successText
-            }.onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Could not update password."
-            }
-        }
-    }
 
     Box(
         modifier = modifier
@@ -497,7 +517,7 @@ fun AuthScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(138.dp)
+                        .height(132.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.42f), RoundedCornerShape(22.dp))
                 ) {
@@ -528,7 +548,7 @@ fun AuthScreen(
                             ServerStatusPulseDot(isOnline = true, dotSize = 8.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "CPANEL MAIL ENGINE",
+                                text = "PASSKEY & BIOMETRIC VAULT",
                                 fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -552,437 +572,263 @@ fun AuthScreen(
                     borderColor = colors.accentMid.copy(alpha = 0.35f),
                     contentPadding = PaddingValues(18.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = stringResource(R.string.auth_welcome_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.textPrimary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.auth_welcome_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Interactive Fingerprint / Passkey Ring Hero
+                        Surface(
+                            onClick = {
+                                if (availability == DevicePasskeyAvailability.READY) {
+                                    triggerBiometricPasskey(isSetupFlow = !isConfigured)
+                                }
+                            },
+                            shape = CircleShape,
+                            color = colors.accentMid.copy(alpha = 0.14f),
+                            border = BorderStroke(1.8.dp, colors.accentStart.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .size(84.dp)
+                                .scale(fpRingScale)
+                                .testTag("passkey_fingerprint_hero")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Fingerprint,
+                                    contentDescription = "Passkey Fingerprint",
+                                    tint = colors.accentStart,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                            }
+                        }
 
                         Spacer(Modifier.height(14.dp))
 
-                        // 3-Mode Toggle: Sign Up | Log In | Reset
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AuthModePill(
-                                label = stringResource(R.string.auth_mode_signup),
-                                icon = Icons.Filled.PersonAdd,
-                                selected = flowMode == AuthFlowMode.SIGN_UP,
-                                onClick = { switchMode(AuthFlowMode.SIGN_UP) },
+                        Text(
+                            text = stringResource(
+                                if (!isConfigured) R.string.auth_setup_title else R.string.auth_login_title
+                            ),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(
+                                if (!isConfigured) R.string.auth_setup_desc else R.string.auth_login_desc
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+
+                        if (isConfigured && !credentialId.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("auth_mode_signup")
-                            )
-                            AuthModePill(
-                                label = stringResource(R.string.auth_mode_login),
-                                icon = Icons.Filled.Login,
-                                selected = flowMode == AuthFlowMode.LOG_IN,
-                                onClick = { switchMode(AuthFlowMode.LOG_IN) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("auth_mode_login")
-                            )
-                            AuthModePill(
-                                label = stringResource(R.string.auth_mode_forgot),
-                                icon = Icons.Filled.LockReset,
-                                selected = flowMode == AuthFlowMode.FORGOT_PASSWORD,
-                                onClick = {
-                                    if (forgotIdentifier.isBlank() && loginIdentifier.isNotBlank()) {
-                                        forgotIdentifier = loginIdentifier
-                                    }
-                                    switchMode(AuthFlowMode.FORGOT_PASSWORD)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("auth_mode_forgot")
-                            )
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-
-                        when (flowMode) {
-                            AuthFlowMode.SIGN_UP -> {
-                                OutlinedTextField(
-                                    value = signUpName,
-                                    onValueChange = { signUpName = it; errorMessage = null },
-                                    label = { Text(stringResource(R.string.auth_name_label)) },
-                                    placeholder = { Text("e.g. Abdus Salam", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Words,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("signup_name_input")
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.inputBg)
+                                    .border(1.dp, colors.onlineGreen.copy(alpha = 0.4f), RoundedCornerShape(50))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Key,
+                                    contentDescription = null,
+                                    tint = colors.onlineGreen,
+                                    modifier = Modifier.size(14.dp)
                                 )
-
-                                Spacer(Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = signUpPhone,
-                                    onValueChange = { signUpPhone = it; errorMessage = null },
-                                    label = { Text(stringResource(R.string.auth_phone_label)) },
-                                    placeholder = { Text("e.g. 01712345678", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Phone, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Phone,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("signup_phone_input")
-                                )
-
-                                Spacer(Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = signUpGmail,
-                                    onValueChange = { signUpGmail = it; errorMessage = null },
-                                    label = { Text(stringResource(R.string.auth_gmail_label)) },
-                                    placeholder = { Text("e.g. name@gmail.com", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Email, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("signup_email_input")
-                                )
-
-                                Spacer(Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = signUpPassword,
-                                    onValueChange = { signUpPassword = it; errorMessage = null },
-                                    label = { Text(stringResource(R.string.auth_password_label)) },
-                                    placeholder = { Text("Minimum 6 characters", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    trailingIcon = {
-                                        IconButton(onClick = { showSignUpPassword = !showSignUpPassword }) {
-                                            Icon(
-                                                imageVector = if (showSignUpPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                                contentDescription = if (showSignUpPassword) "Hide password" else "Show password",
-                                                tint = colors.textSecondary
-                                            )
-                                        }
-                                    },
-                                    visualTransformation = if (showSignUpPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Password,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("signup_password_input")
-                                )
-
-                                Spacer(Modifier.height(10.dp))
-
-                                AuthFormSubmitInfoPill(
-                                    text = "Creates your workspace and dispatches a Cpanel formatted alert via FormSubmit.co."
-                                )
-
-                                if (infoMessage != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    AuthSuccessBanner(message = infoMessage.orEmpty())
-                                }
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    AuthErrorBanner(message = errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(14.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_signup_submit_button),
-                                    icon = Icons.Filled.PersonAdd,
-                                    isLoading = isLoading,
-                                    onClick = ::submitSignUp,
-                                    modifier = Modifier.testTag("signup_submit_button")
+                                Text(
+                                    text = "${authRepository.getPasskeyOwnerName()} • $credentialId",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.sp,
+                                    color = colors.textPrimary
                                 )
                             }
+                        }
 
-                            AuthFlowMode.LOG_IN -> {
-                                OutlinedTextField(
-                                    value = loginIdentifier,
-                                    onValueChange = { loginIdentifier = it; errorMessage = null },
-                                    label = { Text("Gmail or Mobile Number") },
-                                    placeholder = { Text("name@gmail.com or 017...", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("login_identifier_input")
+                        Spacer(Modifier.height(14.dp))
+
+                        if (!isConfigured) {
+                            OutlinedTextField(
+                                value = ownerLabel,
+                                onValueChange = { ownerLabel = it.take(60); errorMessage = null },
+                                label = { Text(stringResource(R.string.auth_owner_label)) },
+                                placeholder = { Text("e.g. Cpanel Admin", color = colors.textMuted) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Person, contentDescription = null, tint = colors.accentStart)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Done
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("passkey_owner_input")
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+
+                        if (availability == DevicePasskeyAvailability.READY) {
+                            AuthGradientButton(
+                                text = stringResource(
+                                    if (!isConfigured) R.string.auth_setup_button else R.string.auth_unlock_button
+                                ),
+                                icon = Icons.Filled.Fingerprint,
+                                isLoading = isLoading,
+                                onClick = { triggerBiometricPasskey(isSetupFlow = !isConfigured) },
+                                modifier = Modifier.testTag(
+                                    if (!isConfigured) "passkey_setup_button" else "passkey_unlock_button"
                                 )
+                            )
 
+                            if (!isConfigured) {
                                 Spacer(Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = loginPassword,
-                                    onValueChange = { loginPassword = it; errorMessage = null },
-                                    label = { Text(stringResource(R.string.auth_password_label)) },
-                                    placeholder = { Text("Enter your password", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    trailingIcon = {
-                                        IconButton(onClick = { showLoginPassword = !showLoginPassword }) {
-                                            Icon(
-                                                imageVector = if (showLoginPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                                contentDescription = if (showLoginPassword) "Hide password" else "Show password",
-                                                tint = colors.textSecondary
-                                            )
-                                        }
-                                    },
-                                    visualTransformation = if (showLoginPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Password,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("login_password_input")
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
+                                OutlinedButton(
+                                    onClick = { showBackupPinSetup = !showBackupPinSetup },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    TextButton(
-                                        onClick = {
-                                            if (loginIdentifier.isNotBlank()) {
-                                                forgotIdentifier = loginIdentifier
-                                            }
-                                            switchMode(AuthFlowMode.FORGOT_PASSWORD)
-                                        },
-                                        modifier = Modifier.testTag("forgot_password_link")
+                                    Icon(
+                                        imageVector = Icons.Filled.Pin,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (showBackupPinSetup) "Hide Optional Backup PIN" else "Add Optional Backup Passkey PIN",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            AuthPasskeyNoticePill(
+                                text = if (availability == DevicePasskeyAvailability.NEEDS_ENROLLMENT) {
+                                    "No Fingerprint or screen lock is enrolled on this device yet. Enroll Fingerprint in Android Settings, or use a 4–8 digit Passkey PIN below."
+                                } else {
+                                    "Biometric hardware unavailable on this device. Set or enter a 4–8 digit Passkey PIN below."
+                                }
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    if (!PasskeyBiometricHelper.openBiometricEnrollSettings(context)) {
+                                        errorMessage = "Could not open Android security settings."
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.accentStart.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    tint = colors.accentStart,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Enroll Fingerprint in Settings",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.accentStart
+                                )
+                            }
+                        }
+
+                        val showPinEntry = (!isConfigured && (availability != DevicePasskeyAvailability.READY || showBackupPinSetup)) ||
+                            (isConfigured && (hasBackupPin || availability != DevicePasskeyAvailability.READY))
+
+                        if (showPinEntry) {
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = passkeyPinInput,
+                                onValueChange = { next ->
+                                    passkeyPinInput = next.filter { it.isDigit() }.take(8)
+                                    errorMessage = null
+                                },
+                                label = {
+                                    Text(if (!isConfigured) "Passkey PIN (4–8 digits)" else "Unlock with Passkey PIN")
+                                },
+                                placeholder = { Text("Enter 4–8 digit PIN", color = colors.textMuted) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Pin, contentDescription = null, tint = colors.accentStart)
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPinInput = !showPinInput }) {
+                                        Icon(
+                                            imageVector = if (showPinInput) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (showPinInput) "Hide PIN" else "Show PIN",
+                                            tint = colors.textSecondary
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (showPinInput) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { submitPinSetupOrUnlock() }
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("passkey_pin_input")
+                            )
+
+                            if (availability != DevicePasskeyAvailability.READY || isConfigured) {
+                                Spacer(Modifier.height(10.dp))
+                                if (availability == DevicePasskeyAvailability.READY) {
+                                    OutlinedButton(
+                                        onClick = ::submitPinSetupOrUnlock,
+                                        enabled = !isLoading,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, colors.accentStart.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("passkey_pin_submit_button")
                                     ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Key,
+                                            contentDescription = null,
+                                            tint = colors.accentStart,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "Forgot Password?",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            text = "Unlock with Passkey PIN",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                             color = colors.accentStart
                                         )
                                     }
-                                }
-
-                                if (infoMessage != null) {
-                                    Spacer(Modifier.height(4.dp))
-                                    AuthSuccessBanner(message = infoMessage.orEmpty())
-                                }
-                                if (errorMessage != null) {
-                                    Spacer(Modifier.height(4.dp))
-                                    AuthErrorBanner(message = errorMessage.orEmpty())
-                                }
-
-                                Spacer(Modifier.height(10.dp))
-
-                                AuthGradientButton(
-                                    text = stringResource(R.string.auth_login_submit_button),
-                                    icon = Icons.Filled.Login,
-                                    isLoading = isLoading,
-                                    onClick = ::submitLogIn,
-                                    modifier = Modifier.testTag("login_submit_button")
-                                )
-                            }
-
-                            AuthFlowMode.FORGOT_PASSWORD -> {
-                                AuthFormSubmitInfoPill(
-                                    text = "Enter your registered Gmail or mobile number. Cpanel mails a 6-digit one-time reset code via FormSubmit (${FormSubmitClient.DEFAULT_RECEIVER_EMAIL})."
-                                )
-
-                                Spacer(Modifier.height(12.dp))
-
-                                OutlinedTextField(
-                                    value = forgotIdentifier,
-                                    onValueChange = { forgotIdentifier = it; errorMessage = null },
-                                    label = { Text("Registered Gmail or Mobile") },
-                                    placeholder = { Text("name@gmail.com or 017...", color = colors.textMuted) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = colors.accentStart)
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = if (resetCodeSent) ImeAction.Next else ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("forgot_identifier_input")
-                                )
-
-                                Spacer(Modifier.height(10.dp))
-
-                                if (!resetCodeSent) {
-                                    if (infoMessage != null) {
-                                        AuthSuccessBanner(message = infoMessage.orEmpty())
-                                        Spacer(Modifier.height(10.dp))
-                                    }
-                                    if (errorMessage != null) {
-                                        AuthErrorBanner(message = errorMessage.orEmpty())
-                                        Spacer(Modifier.height(10.dp))
-                                    }
-
-                                    AuthGradientButton(
-                                        text = stringResource(R.string.auth_send_code_button),
-                                        icon = Icons.Filled.MarkEmailRead,
-                                        isLoading = isLoading,
-                                        onClick = ::sendForgotPasswordCode,
-                                        modifier = Modifier.testTag("forgot_send_code_button")
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        TextButton(
-                                            onClick = {
-                                                resetCodeSent = true
-                                                errorMessage = null
-                                            }
-                                        ) {
-                                            Text(
-                                                text = "Already received your 6-digit code?",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.textSecondary
-                                            )
-                                        }
-                                    }
                                 } else {
-                                    OutlinedTextField(
-                                        value = resetCodeInput,
-                                        onValueChange = { next ->
-                                            val digits = next.filter { it.isDigit() }.take(6)
-                                            resetCodeInput = digits
-                                            errorMessage = null
-                                        },
-                                        label = { Text("6-Digit Verification Code") },
-                                        placeholder = { Text("e.g. 482910", color = colors.textMuted) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Pin, contentDescription = null, tint = colors.accentStart)
-                                        },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.NumberPassword,
-                                            imeAction = ImeAction.Next
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = fieldColors,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("forgot_code_input")
-                                    )
-
-                                    Spacer(Modifier.height(10.dp))
-
-                                    OutlinedTextField(
-                                        value = resetNewPassword,
-                                        onValueChange = { resetNewPassword = it; errorMessage = null },
-                                        label = { Text("New Password") },
-                                        placeholder = { Text("Minimum 6 characters", color = colors.textMuted) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.accentStart)
-                                        },
-                                        trailingIcon = {
-                                            IconButton(onClick = { showResetPassword = !showResetPassword }) {
-                                                Icon(
-                                                    imageVector = if (showResetPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                                    contentDescription = if (showResetPassword) "Hide password" else "Show password",
-                                                    tint = colors.textSecondary
-                                                )
-                                            }
-                                        },
-                                        visualTransformation = if (showResetPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Password,
-                                            imeAction = ImeAction.Done
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = fieldColors,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("forgot_new_password_input")
-                                    )
-
-                                    if (infoMessage != null) {
-                                        Spacer(Modifier.height(10.dp))
-                                        AuthSuccessBanner(message = infoMessage.orEmpty())
-                                    }
-                                    if (errorMessage != null) {
-                                        Spacer(Modifier.height(10.dp))
-                                        AuthErrorBanner(message = errorMessage.orEmpty())
-                                    }
-
-                                    Spacer(Modifier.height(12.dp))
-
                                     AuthGradientButton(
-                                        text = stringResource(R.string.auth_confirm_reset_button),
-                                        icon = Icons.Filled.LockReset,
+                                        text = if (!isConfigured) "Setup Passkey PIN & Enter" else "Unlock with Passkey PIN",
+                                        icon = Icons.Filled.Key,
                                         isLoading = isLoading,
-                                        onClick = ::confirmForgotPasswordReset,
-                                        modifier = Modifier.testTag("forgot_confirm_reset_button")
+                                        onClick = ::submitPinSetupOrUnlock,
+                                        modifier = Modifier.testTag("passkey_pin_submit_button")
                                     )
-
-                                    Spacer(Modifier.height(8.dp))
-
-                                    OutlinedButton(
-                                        onClick = { if (!isLoading) sendForgotPasswordCode() },
-                                        enabled = !isLoading,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, colors.cardBorder),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "Resend Reset Code",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textPrimary
-                                        )
-                                    }
                                 }
                             }
+                        }
+
+                        if (infoMessage != null) {
+                            Spacer(Modifier.height(10.dp))
+                            AuthSuccessBanner(message = infoMessage.orEmpty())
+                        }
+                        if (errorMessage != null) {
+                            Spacer(Modifier.height(10.dp))
+                            AuthErrorBanner(message = errorMessage.orEmpty())
                         }
                     }
                 }
@@ -998,7 +844,7 @@ fun AuthScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Cpanel Mail Format • FormSubmit.co • salam864.shop",
+                        text = "Hardware Passkey Vault • BiometricProtected • salam864.shop",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary
                     )
@@ -1009,50 +855,7 @@ fun AuthScreen(
 }
 
 @Composable
-private fun AuthModePill(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalCpanelColors.current
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.accentMid.copy(alpha = 0.16f) else colors.inputBg)
-            .border(
-                width = if (selected) 1.3.dp else 1.dp,
-                color = if (selected) colors.accentStart else colors.cardBorder,
-                shape = RoundedCornerShape(12.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) colors.accentStart else colors.textSecondary,
-            modifier = Modifier.size(15.dp)
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontSize = 12.5.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = if (selected) colors.accentStart else colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun AuthFormSubmitInfoPill(text: String) {
+private fun AuthPasskeyNoticePill(text: String) {
     val colors = LocalCpanelColors.current
     Row(
         modifier = Modifier
@@ -1064,7 +867,7 @@ private fun AuthFormSubmitInfoPill(text: String) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = Icons.Filled.MarkEmailRead,
+            imageVector = Icons.Filled.Security,
             contentDescription = null,
             tint = Color(0xFF38BDF8),
             modifier = Modifier.size(18.dp)

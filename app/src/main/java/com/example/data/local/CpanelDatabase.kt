@@ -18,6 +18,7 @@ import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
 import kotlinx.coroutines.flow.Flow
@@ -170,10 +171,39 @@ data class UserSettingsEntity(
     )
 }
 
+@Entity(
+    tableName = "saved_browser_tabs",
+    indices = [Index(value = ["userId"])]
+)
+data class SavedBrowserTabEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val title: String,
+    val url: String,
+    val desktopMode: Boolean = false,
+    val sortOrder: Int = 0,
+    val isActive: Boolean = false,
+    val updatedAtMillis: Long
+) {
+    fun toDomain(): SavedBrowserTab = SavedBrowserTab(
+        id = id,
+        userId = userId,
+        title = title,
+        url = url,
+        desktopMode = desktopMode,
+        sortOrder = sortOrder,
+        isActive = isActive,
+        updatedAt = updatedAtMillis
+    )
+}
+
 @Dao
 interface UserAccountDao {
     @Query("SELECT * FROM user_accounts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): UserAccountEntity?
+
+    @Query("SELECT * FROM user_accounts ORDER BY updatedAtMillis DESC LIMIT 1")
+    suspend fun getPrimaryAccount(): UserAccountEntity?
 
     @Query("SELECT * FROM user_accounts WHERE email = :email LIMIT 1")
     suspend fun getByEmail(email: String): UserAccountEntity?
@@ -184,7 +214,7 @@ interface UserAccountDao {
     @Query("SELECT * FROM user_accounts WHERE email = :identifier OR phoneNumber = :identifier LIMIT 1")
     suspend fun getByEmailOrPhone(identifier: String): UserAccountEntity?
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(account: UserAccountEntity)
 
     @Update
@@ -207,6 +237,9 @@ interface CategoryDao {
 
     @Query("DELETE FROM app_categories WHERE id = :id AND userId = :userId")
     suspend fun deleteById(id: String, userId: String)
+
+    @Query("DELETE FROM app_categories WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }
 
 @Dao
@@ -237,6 +270,27 @@ interface ManagedAppDao {
 
     @Query("DELETE FROM managed_apps WHERE id = :id AND userId = :userId")
     suspend fun deleteById(id: String, userId: String)
+
+    @Query("DELETE FROM managed_apps WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
+}
+
+@Dao
+interface SavedBrowserTabDao {
+    @Query("SELECT * FROM saved_browser_tabs WHERE userId = :userId ORDER BY sortOrder ASC, updatedAtMillis DESC")
+    fun observeTabs(userId: String): Flow<List<SavedBrowserTabEntity>>
+
+    @Query("SELECT * FROM saved_browser_tabs WHERE userId = :userId ORDER BY sortOrder ASC, updatedAtMillis DESC")
+    suspend fun getTabsForUser(userId: String): List<SavedBrowserTabEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<SavedBrowserTabEntity>)
+
+    @Query("DELETE FROM saved_browser_tabs WHERE id = :id AND userId = :userId")
+    suspend fun deleteById(id: String, userId: String)
+
+    @Query("DELETE FROM saved_browser_tabs WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }
 
 @Dao
@@ -256,9 +310,10 @@ interface UserSettingsDao {
         UserAccountEntity::class,
         AppCategoryEntity::class,
         ManagedAppEntity::class,
-        UserSettingsEntity::class
+        UserSettingsEntity::class,
+        SavedBrowserTabEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CpanelDatabase : RoomDatabase() {
@@ -266,6 +321,7 @@ abstract class CpanelDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
     abstract fun managedAppDao(): ManagedAppDao
     abstract fun userSettingsDao(): UserSettingsDao
+    abstract fun savedBrowserTabDao(): SavedBrowserTabDao
 
     companion object {
         @Volatile
@@ -277,6 +333,26 @@ abstract class CpanelDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS saved_browser_tabs (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        userId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        desktopMode INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0,
+                        isActive INTEGER NOT NULL DEFAULT 0,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_saved_browser_tabs_userId ON saved_browser_tabs(userId)")
+            }
+        }
+
         fun getInstance(context: Context): CpanelDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -284,7 +360,7 @@ abstract class CpanelDatabase : RoomDatabase() {
                     CpanelDatabase::class.java,
                     "cpanel_workspace.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

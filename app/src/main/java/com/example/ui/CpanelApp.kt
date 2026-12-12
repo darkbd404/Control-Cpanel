@@ -85,6 +85,7 @@ import com.example.auth.AuthRepository
 import com.example.data.CpanelRepository
 import com.example.data.model.AccentPreset
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
@@ -166,17 +167,11 @@ fun CpanelRootApp() {
     val authRepository = remember(appContext) { AuthRepository(appContext) }
 
     var activeUser by remember { mutableStateOf<UserProfile?>(null) }
-    var sessionChecked by remember { mutableStateOf(false) }
     var splashDone by remember { mutableStateOf(false) }
     var pendingAuthNotice by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        activeUser = authRepository.getActiveUser()
-        sessionChecked = true
-    }
-
     val stage = when {
-        !splashDone || !sessionChecked -> RootStage.SPLASH
+        !splashDone -> RootStage.SPLASH
         activeUser == null -> RootStage.AUTH
         else -> RootStage.MAIN
     }
@@ -196,8 +191,8 @@ fun CpanelRootApp() {
                 CpanelTheme(darkTheme = true, accentPreset = AccentPreset.ORANGE) {
                     AuthScreen(
                         authRepository = authRepository,
-                        onAuthenticated = { profile, formSubmitNotice ->
-                            pendingAuthNotice = formSubmitNotice
+                        onAuthenticated = { profile, notice ->
+                            pendingAuthNotice = notice
                             activeUser = profile
                         }
                     )
@@ -206,10 +201,7 @@ fun CpanelRootApp() {
             RootStage.MAIN -> {
                 val user = activeUser
                 if (user != null) {
-                    val accountLabel = listOfNotNull(
-                        user.email?.takeIf { it.isNotBlank() },
-                        user.phoneNumber?.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ").ifBlank { "salam864.shop" }
+                    val accountLabel = "Passkey Vault • ${user.displayName?.takeIf { it.isNotBlank() } ?: "salam864.shop"}"
 
                     key(user.userId) {
                         val vm: CpanelViewModel = viewModel(
@@ -241,7 +233,7 @@ fun CpanelRootApp() {
                             userDisplayName = user.displayName,
                             userAccountLabel = accountLabel,
                             onSignOut = {
-                                authRepository.signOut()
+                                authRepository.lockVault()
                                 pendingAuthNotice = null
                                 activeUser = null
                             }
@@ -267,6 +259,7 @@ private fun CpanelMainShell(
     val appsState by viewModel.appsState.collectAsStateWithLifecycle()
     val categoriesState by viewModel.categoriesState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val savedTabs by viewModel.savedTabs.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val busyMessage by viewModel.busyMessage.collectAsStateWithLifecycle()
@@ -284,6 +277,15 @@ private fun CpanelMainShell(
 
     fun openInWebView(title: String, url: String, appId: String? = null) {
         val req = viewModel.prepareBrowserLaunch(title, url, appId)
+        if (req != null) {
+            navController.navigate(CpanelRoutes.WEBVIEW) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    fun resumeRecentTab(tab: SavedBrowserTab?) {
+        val req = viewModel.prepareResumeSavedTab(tab)
         if (req != null) {
             navController.navigate(CpanelRoutes.WEBVIEW) {
                 launchSingleTop = true
@@ -468,6 +470,10 @@ private fun CpanelMainShell(
                                     userAccountLabel = userAccountLabel,
                                     onRefresh = viewModel::refreshWorkspace,
                                     onOpenUrl = ::openInWebView,
+                                    savedTabs = savedTabs,
+                                    onResumeTab = ::resumeRecentTab,
+                                    onRemoveSavedTab = viewModel::removeSavedTab,
+                                    onClearSavedTabs = viewModel::clearSavedTabs,
                                     onOpenAppDetails = { appId -> navController.navigate(CpanelRoutes.appDetails(appId)) },
                                     onEditApp = { app -> navController.navigate(CpanelRoutes.editApp(app.id)) },
                                     onDeleteApp = { app -> viewModel.deleteApp(app) },
@@ -634,6 +640,10 @@ private fun CpanelMainShell(
                                     appId = session.appId,
                                     settings = settings,
                                     savedApps = apps,
+                                    initialSavedTabs = savedTabs,
+                                    focusTabId = session.focusTabId,
+                                    openNewTabOnLaunch = session.openNewTab,
+                                    onPersistTabs = viewModel::persistBrowserTabs,
                                     onClose = { navController.popBackStack() },
                                     onEditApp = { id -> navController.navigate(CpanelRoutes.editApp(id)) },
                                     onQuickSaveUrl = { title, url ->

@@ -82,6 +82,7 @@ class BrowserTabState(
     var blockedAdsCount by mutableIntStateOf(0)
     var errorState by mutableStateOf<BrowserErrorState?>(null)
     var pendingSslHandler: SslErrorHandler? = null
+    var hasLoadedUrl by mutableStateOf(true)
 }
 
 @Composable

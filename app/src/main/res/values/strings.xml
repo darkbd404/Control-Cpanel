@@ -18,20 +18,14 @@
     <string name="nav_admin">Admin</string>
 
     <!-- Auth -->
-    <string name="auth_welcome_title">Cpanel Account</string>
-    <string name="auth_welcome_desc">Sign up with your Name, Mobile Number &amp; Gmail, log in anytime, or reset your password via Cpanel FormSubmit mail.</string>
-    <string name="auth_mode_signup">Sign Up</string>
-    <string name="auth_mode_login">Log In</string>
-    <string name="auth_mode_forgot">Reset</string>
-    <string name="auth_signup_submit_button">Sign Up Now</string>
-    <string name="auth_login_submit_button">Log In</string>
-    <string name="auth_send_code_button">Send Reset Code</string>
-    <string name="auth_confirm_reset_button">Reset Password</string>
-    <string name="auth_sign_out">Sign Out</string>
-    <string name="auth_name_label">Full Name</string>
-    <string name="auth_phone_label">Mobile Number</string>
-    <string name="auth_gmail_label">Gmail Address</string>
-    <string name="auth_password_label">Password</string>
+    <string name="auth_setup_title">Setup Passkey &amp; Fingerprint</string>
+    <string name="auth_setup_desc">Register your device Passkey &amp; Fingerprint for first-time setup. Next time, a single fingerprint unlocks Cpanel.</string>
+    <string name="auth_login_title">Passkey &amp; Fingerprint Login</string>
+    <string name="auth_login_desc">Verify with your Passkey or Fingerprint to unlock your Cpanel workspace.</string>
+    <string name="auth_setup_button">Setup Passkey &amp; Fingerprint</string>
+    <string name="auth_unlock_button">Unlock with Passkey / Fingerprint</string>
+    <string name="auth_sign_out">Lock Vault</string>
+    <string name="auth_owner_label">Workspace Label (optional)</string>
 
     <!-- Dashboard -->
     <string name="welcome_banner_title">Welcome Back!</string>

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +93,7 @@ import com.example.R
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
 import com.example.ui.components.AnimatedServerGif
@@ -126,6 +128,10 @@ fun DashboardScreen(
     userAccountLabel: String?,
     onRefresh: () -> Unit,
     onOpenUrl: (title: String, url: String, appId: String?) -> Unit,
+    savedTabs: List<SavedBrowserTab> = emptyList(),
+    onResumeTab: (SavedBrowserTab?) -> Unit = {},
+    onRemoveSavedTab: (String) -> Unit = {},
+    onClearSavedTabs: () -> Unit = {},
     onOpenAppDetails: (String) -> Unit,
     onEditApp: (ManagedApp) -> Unit = {},
     onDeleteApp: (ManagedApp) -> Unit = {},
@@ -610,6 +616,76 @@ fun DashboardScreen(
                         fontSize = 11.5.sp,
                         color = colors.textMuted
                     )
+                }
+            }
+        }
+
+        // 6.5 Recent Browser Tabs Section (Persisted across browser close & app exit)
+        if (savedTabs.isNotEmpty()) {
+            item(key = "recent_tabs_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tab,
+                            contentDescription = null,
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Recent Browser Tabs (${savedTabs.size})",
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
+                            color = colors.textPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(
+                            onClick = { onResumeTab(null) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("home_resume_all_tabs")
+                        ) {
+                            Text(
+                                text = "Resume All",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.accentStart
+                            )
+                        }
+                        TextButton(
+                            onClick = onClearSavedTabs,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("home_clear_recent_tabs")
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "recent_tabs_row") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("home_recent_tabs_row")
+                ) {
+                    items(savedTabs, key = { "rtab_${it.id}" }) { tab ->
+                        RecentSavedTabCard(
+                            tab = tab,
+                            onResume = { onResumeTab(tab) },
+                            onRemove = { onRemoveSavedTab(tab.id) }
+                        )
+                    }
                 }
             }
         }
@@ -1170,6 +1246,108 @@ private fun QuickAccessUtilityCard(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+        }
+    }
+}
+
+@Composable
+private fun RecentSavedTabCard(
+    tab: SavedBrowserTab,
+    onResume: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val colors = LocalCpanelColors.current
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        onClick = onResume,
+        shape = shape,
+        color = if (tab.isActive) colors.cardElevated else colors.cardSurface,
+        border = BorderStroke(
+            width = if (tab.isActive) 1.4.dp else 1.dp,
+            color = if (tab.isActive) Color(0xFF38BDF8).copy(alpha = 0.65f) else colors.cardBorder
+        ),
+        modifier = Modifier
+            .width(214.dp)
+            .testTag("recent_tab_card_${tab.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 11.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (tab.isActive) Color(0xFF0EA5E9).copy(alpha = 0.22f)
+                        else colors.accentMid.copy(alpha = 0.16f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = null,
+                    tint = if (tab.isActive) Color(0xFF38BDF8) else colors.accentStart,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = tab.title.ifBlank { UrlValidator.displayHost(tab.url) },
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (tab.isActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF0EA5E9).copy(alpha = 0.22f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "Last",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = UrlValidator.displayHost(tab.url),
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.5.sp,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Remove recent tab",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

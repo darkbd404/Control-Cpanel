@@ -1,14 +1,17 @@
 package com.example.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.example.data.local.AppCategoryEntity
 import com.example.data.local.CpanelDatabase
 import com.example.data.local.ManagedAppEntity
+import com.example.data.local.SavedBrowserTabEntity
 import com.example.data.local.UserSettingsEntity
 import com.example.data.model.AccentPreset
 import com.example.data.model.AppCategory
 import com.example.data.model.LayoutMode
 import com.example.data.model.ManagedApp
+import com.example.data.model.SavedBrowserTab
 import com.example.data.model.StarterCatalog
 import com.example.data.model.UserSettings
 import com.example.util.UrlValidationResult
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 class CpanelRepository(context: Context) {
@@ -26,6 +30,7 @@ class CpanelRepository(context: Context) {
     private val categoryDao = db.categoryDao()
     private val appDao = db.managedAppDao()
     private val settingsDao = db.userSettingsDao()
+    private val savedTabDao = db.savedBrowserTabDao()
 
     fun observeCategories(uid: String): Flow<List<AppCategory>> =
         categoryDao.observeCategories(uid).map { list -> list.map { it.toDomain() } }
@@ -35,6 +40,63 @@ class CpanelRepository(context: Context) {
 
     fun observeSettings(uid: String): Flow<UserSettings> =
         settingsDao.observeSettings(uid).map { it?.toDomain() ?: UserSettings(userId = uid) }
+
+    fun observeSavedTabs(uid: String): Flow<List<SavedBrowserTab>> =
+        savedTabDao.observeTabs(uid).map { list -> list.map { it.toDomain() } }
+
+    suspend fun replaceSavedTabs(uid: String, tabs: List<SavedBrowserTab>): Result<Unit> {
+        return try {
+            val now = System.currentTimeMillis()
+            val cleaned = tabs
+                .filter { it.url.isNotBlank() && UrlValidator.isSafeWebNavigation(it.url) }
+                .take(25)
+                .mapIndexed { idx, tab ->
+                    SavedBrowserTabEntity(
+                        id = tab.id.ifBlank { UUID.randomUUID().toString().take(8) },
+                        userId = uid,
+                        title = tab.title.trim().take(100).ifBlank { UrlValidator.displayHost(tab.url) },
+                        url = tab.url.trim().take(2048),
+                        desktopMode = tab.desktopMode,
+                        sortOrder = idx,
+                        isActive = tab.isActive,
+                        updatedAtMillis = now
+                    )
+                }
+            db.withTransaction {
+                savedTabDao.deleteAllForUser(uid)
+                if (cleaned.isNotEmpty()) {
+                    savedTabDao.insertAll(cleaned)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeSavedTab(uid: String, tabId: String): Result<Unit> {
+        return try {
+            savedTabDao.deleteById(tabId, uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearSavedTabs(uid: String): Result<Unit> {
+        return try {
+            savedTabDao.deleteAllForUser(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     suspend fun ensureWorkspaceInitialized(
         uid: String,
@@ -442,11 +504,12 @@ class CpanelRepository(context: Context) {
     fun exportBackupJson(
         categories: List<AppCategory>,
         apps: List<ManagedApp>,
-        settings: UserSettings
+        settings: UserSettings,
+        savedTabs: List<SavedBrowserTab> = emptyList()
     ): String {
         val root = JSONObject().apply {
             put("app", "Cpanel")
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
             put("exportedAt", System.currentTimeMillis())
             put("categories", JSONArray().apply {
                 categories.forEach { cat ->
@@ -477,6 +540,18 @@ class CpanelRepository(context: Context) {
                     })
                 }
             })
+            put("recentTabs", JSONArray().apply {
+                savedTabs.forEach { tab ->
+                    put(JSONObject().apply {
+                        put("id", tab.id)
+                        put("title", tab.title)
+                        put("url", tab.url)
+                        put("desktopMode", tab.desktopMode)
+                        put("sortOrder", tab.sortOrder)
+                        put("isActive", tab.isActive)
+                    })
+                }
+            })
             put("settings", JSONObject().apply {
                 put("darkModeEnabled", settings.darkModeEnabled)
                 put("accentPreset", settings.accentPreset)
@@ -502,55 +577,97 @@ class CpanelRepository(context: Context) {
             val root = JSONObject(rawJson)
             val categoriesArr = root.optJSONArray("categories") ?: JSONArray()
             val appsArr = root.optJSONArray("apps") ?: JSONArray()
+            val tabsArr = root.optJSONArray("recentTabs")
 
-            val validCatIds = mutableMapOf<String, String>()
+            // Deduplicate categories by normalized slug/name and map imported IDs -> canonical IDs
+            val oldIdToCanonicalCat = mutableMapOf<String, Pair<String, String>>()
+            val seenSlugs = mutableMapOf<String, String>()
             val cats = mutableListOf<AppCategoryEntity>()
+
             for (i in 0 until categoriesArr.length()) {
                 val obj = categoriesArr.optJSONObject(i) ?: continue
                 val cleanName = obj.optString("name").trim().take(40)
                 if (cleanName.isEmpty()) continue
+                val slug = UrlValidator.toSlug(cleanName)
                 val rawId = obj.optString("id").trim()
-                val catId = if (rawId.isNotBlank()) rawId else UUID.randomUUID().toString()
+
+                val existingCatId = seenSlugs[slug]
+                if (existingCatId != null) {
+                    if (rawId.isNotBlank()) {
+                        oldIdToCanonicalCat[rawId] = existingCatId to cleanName
+                    }
+                    continue
+                }
+
+                val canonicalId = "${uid}_cat_$slug"
+                seenSlugs[slug] = canonicalId
+                if (rawId.isNotBlank()) {
+                    oldIdToCanonicalCat[rawId] = canonicalId to cleanName
+                }
+                oldIdToCanonicalCat[canonicalId] = canonicalId to cleanName
+
                 cats += AppCategoryEntity(
-                    id = catId,
+                    id = canonicalId,
                     userId = uid,
                     name = cleanName,
-                    slug = UrlValidator.toSlug(cleanName),
+                    slug = slug,
                     colorHex = sanitizeHex(obj.optString("colorHex"), "#10B981"),
                     iconKey = obj.optString("iconKey").trim().take(40).ifEmpty { "folder" },
                     sortOrder = obj.optLong("sortOrder", i.toLong()).coerceIn(0L, 10000L),
                     createdAtMillis = now,
                     updatedAtMillis = now
                 )
-                validCatIds[catId] = cleanName
             }
-            if (cats.isNotEmpty()) categoryDao.insertAll(cats)
 
-            val fallbackCatEntry = validCatIds.entries.firstOrNull()
-            val apps = mutableListOf<ManagedAppEntity>()
+            if (cats.isEmpty() && appsArr.length() > 0) {
+                val fallbackId = "${uid}_cat_general"
+                cats += AppCategoryEntity(
+                    id = fallbackId,
+                    userId = uid,
+                    name = "General",
+                    slug = "general",
+                    colorHex = "#10B981",
+                    iconKey = "folder",
+                    sortOrder = 0L,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+                oldIdToCanonicalCat[fallbackId] = fallbackId to "General"
+            }
+
+            val fallbackCat = cats.firstOrNull()
+            // Deduplicate imported apps by normalized URL + name so importing never duplicates any item
+            val seenUrls = linkedMapOf<String, ManagedAppEntity>()
             for (i in 0 until appsArr.length()) {
                 val obj = appsArr.optJSONObject(i) ?: continue
                 val cleanName = obj.optString("name").trim().take(60)
                 if (cleanName.isEmpty()) continue
                 val urlResult = UrlValidator.validateAndNormalize(obj.optString("url"))
                 if (urlResult !is UrlValidationResult.Valid) continue
+                val normalizedUrl = urlResult.normalizedUrl.take(2048)
+                val dedupeKey = "${cleanName.lowercase(Locale.ENGLISH)}|${normalizedUrl.lowercase(Locale.ENGLISH).trimEnd('/')}"
+
                 val rawIcon = obj.optString("iconUrl").trim()
                 val iconUrl = (UrlValidator.validateAndNormalize(rawIcon, allowEmpty = true) as? UrlValidationResult.Valid)
                     ?.normalizedUrl?.ifEmpty { null }
-                val rawAppId = obj.optString("id").trim()
-                val appId = if (rawAppId.isNotBlank()) rawAppId else UUID.randomUUID().toString()
                 val reqCatId = obj.optString("categoryId").trim()
-                val resolvedCatId = if (reqCatId in validCatIds) reqCatId else (fallbackCatEntry?.key ?: "${uid}_cat_domain")
-                val resolvedCatName = validCatIds[resolvedCatId]
-                    ?: obj.optString("categoryName").trim().take(40).ifEmpty { "Domain" }
+                val reqCatName = obj.optString("categoryName").trim().take(40)
+                val mappedCat = oldIdToCanonicalCat[reqCatId]
+                    ?: cats.firstOrNull { it.name.equals(reqCatName, ignoreCase = true) }?.let { it.id to it.name }
+                    ?: fallbackCat?.let { it.id to it.name }
+                    ?: ("${uid}_cat_domain" to "Domain")
 
-                apps += ManagedAppEntity(
-                    id = appId,
+                val rawAppId = obj.optString("id").trim()
+                val canonicalAppId = rawAppId.takeIf { it.isNotBlank() && it.startsWith("${uid}_") }
+                    ?: "${uid}_imp_${Integer.toHexString(dedupeKey.hashCode())}_${i}"
+
+                seenUrls[dedupeKey] = ManagedAppEntity(
+                    id = canonicalAppId,
                     userId = uid,
                     name = cleanName,
-                    url = urlResult.normalizedUrl.take(2048),
-                    categoryId = resolvedCatId,
-                    categoryName = resolvedCatName,
+                    url = normalizedUrl,
+                    categoryId = mappedCat.first,
+                    categoryName = mappedCat.second,
                     iconUrl = iconUrl?.take(2048),
                     iconKey = obj.optString("iconKey").trim().take(40).ifEmpty { "globe" },
                     accentHex = sanitizeHex(obj.optString("accentHex"), "#FF5E0E"),
@@ -562,32 +679,73 @@ class CpanelRepository(context: Context) {
                     updatedAtMillis = now
                 )
             }
-            if (apps.isNotEmpty()) appDao.insertAll(apps)
+            val apps = seenUrls.values.toList()
 
-            val sObj = root.optJSONObject("settings")
-            if (sObj != null) {
-                val cur = settingsDao.getSettings(uid) ?: UserSettingsEntity(userId = uid, createdAtMillis = now, updatedAtMillis = now)
-                val homeUrl = sObj.optString("defaultHomeUrl")
-                    .let { UrlValidator.validateAndNormalize(it) as? UrlValidationResult.Valid }
-                    ?.normalizedUrl ?: cur.defaultHomeUrl
-                settingsDao.upsert(
-                    cur.copy(
-                        darkModeEnabled = sObj.optBoolean("darkModeEnabled", cur.darkModeEnabled),
-                        accentPreset = AccentPreset.fromRaw(sObj.optString("accentPreset")).name,
-                        layoutMode = LayoutMode.fromRaw(sObj.optString("layoutMode")).name,
-                        defaultHomeUrl = homeUrl,
-                        javascriptEnabled = sObj.optBoolean("javascriptEnabled", cur.javascriptEnabled),
-                        domStorageEnabled = sObj.optBoolean("domStorageEnabled", cur.domStorageEnabled),
-                        desktopModeEnabled = sObj.optBoolean("desktopModeEnabled", cur.desktopModeEnabled),
-                        blockPopupsEnabled = sObj.optBoolean("blockPopupsEnabled", cur.blockPopupsEnabled),
-                        adBlockEnabled = sObj.optBoolean("adBlockEnabled", cur.adBlockEnabled),
-                        httpsOnlyEnabled = sObj.optBoolean("httpsOnlyEnabled", cur.httpsOnlyEnabled),
-                        safeBrowsingEnabled = sObj.optBoolean("safeBrowsingEnabled", cur.safeBrowsingEnabled),
-                        autoReloadEnabled = sObj.optBoolean("autoReloadEnabled", cur.autoReloadEnabled),
-                        fullScreenBrowserDefault = sObj.optBoolean("fullScreenBrowserDefault", cur.fullScreenBrowserDefault),
+            if (cats.isEmpty() && apps.isEmpty() && root.optJSONObject("settings") == null && tabsArr == null) {
+                return Result.failure(IllegalArgumentException("Backup file contains no Cpanel data to import."))
+            }
+
+            val parsedTabs = mutableListOf<SavedBrowserTabEntity>()
+            if (tabsArr != null) {
+                val seenTabUrls = HashSet<String>()
+                for (i in 0 until tabsArr.length()) {
+                    val tObj = tabsArr.optJSONObject(i) ?: continue
+                    val tUrl = tObj.optString("url").trim()
+                    if (tUrl.isBlank() || !UrlValidator.isSafeWebNavigation(tUrl)) continue
+                    val key = tUrl.lowercase(Locale.ENGLISH)
+                    if (!seenTabUrls.add(key)) continue
+                    parsedTabs += SavedBrowserTabEntity(
+                        id = tObj.optString("id").trim().ifBlank { UUID.randomUUID().toString().take(8) },
+                        userId = uid,
+                        title = tObj.optString("title").trim().take(100).ifBlank { UrlValidator.displayHost(tUrl) },
+                        url = tUrl.take(2048),
+                        desktopMode = tObj.optBoolean("desktopMode", false),
+                        sortOrder = parsedTabs.size,
+                        isActive = tObj.optBoolean("isActive", false),
                         updatedAtMillis = now
                     )
-                )
+                }
+            }
+
+            // Atomic overwrite so re-importing never creates duplicate apps, categories, or tabs
+            db.withTransaction {
+                appDao.deleteAllForUser(uid)
+                categoryDao.deleteAllForUser(uid)
+                if (cats.isNotEmpty()) categoryDao.insertAll(cats)
+                if (apps.isNotEmpty()) appDao.insertAll(apps)
+
+                if (tabsArr != null) {
+                    savedTabDao.deleteAllForUser(uid)
+                    if (parsedTabs.isNotEmpty()) {
+                        savedTabDao.insertAll(parsedTabs)
+                    }
+                }
+
+                val sObj = root.optJSONObject("settings")
+                if (sObj != null) {
+                    val cur = settingsDao.getSettings(uid) ?: UserSettingsEntity(userId = uid, createdAtMillis = now, updatedAtMillis = now)
+                    val homeUrl = sObj.optString("defaultHomeUrl")
+                        .let { UrlValidator.validateAndNormalize(it) as? UrlValidationResult.Valid }
+                        ?.normalizedUrl ?: cur.defaultHomeUrl
+                    settingsDao.upsert(
+                        cur.copy(
+                            darkModeEnabled = sObj.optBoolean("darkModeEnabled", cur.darkModeEnabled),
+                            accentPreset = AccentPreset.fromRaw(sObj.optString("accentPreset")).name,
+                            layoutMode = LayoutMode.fromRaw(sObj.optString("layoutMode")).name,
+                            defaultHomeUrl = homeUrl,
+                            javascriptEnabled = sObj.optBoolean("javascriptEnabled", cur.javascriptEnabled),
+                            domStorageEnabled = sObj.optBoolean("domStorageEnabled", cur.domStorageEnabled),
+                            desktopModeEnabled = sObj.optBoolean("desktopModeEnabled", cur.desktopModeEnabled),
+                            blockPopupsEnabled = sObj.optBoolean("blockPopupsEnabled", cur.blockPopupsEnabled),
+                            adBlockEnabled = sObj.optBoolean("adBlockEnabled", cur.adBlockEnabled),
+                            httpsOnlyEnabled = sObj.optBoolean("httpsOnlyEnabled", cur.httpsOnlyEnabled),
+                            safeBrowsingEnabled = sObj.optBoolean("safeBrowsingEnabled", cur.safeBrowsingEnabled),
+                            autoReloadEnabled = sObj.optBoolean("autoReloadEnabled", cur.autoReloadEnabled),
+                            fullScreenBrowserDefault = sObj.optBoolean("fullScreenBrowserDefault", cur.fullScreenBrowserDefault),
+                            updatedAtMillis = now
+                        )
+                    )
+                }
             }
             Result.success(apps.size to cats.size)
         } catch (e: CancellationException) {

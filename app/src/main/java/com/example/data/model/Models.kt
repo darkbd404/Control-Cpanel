@@ -95,6 +95,17 @@ data class UserSettings(
     }
 }
 
+data class SavedBrowserTab(
+    val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val url: String = "",
+    val desktopMode: Boolean = false,
+    val sortOrder: Int = 0,
+    val isActive: Boolean = false,
+    val updatedAt: Long = 0L
+)
+
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>

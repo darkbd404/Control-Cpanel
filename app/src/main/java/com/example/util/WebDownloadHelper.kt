@@ -636,6 +636,68 @@ object WebDownloadHelper {
                         return origDispatch.apply(this, arguments);
                     };
                 }
+
+                // Passkey / WebAuthn diagnostics bridge for third-party RPs & HTTP origins
+                var reportWebAuthnIssue = function(errName, errMsg) {
+                    try {
+                        if (window.CpanelDownloader && typeof window.CpanelDownloader.onWebAuthnIssue === 'function') {
+                            window.CpanelDownloader.onWebAuthnIssue(
+                                String(window.location.href || ''),
+                                String(errName || ''),
+                                String(errMsg || '')
+                            );
+                        }
+                    } catch (e) {}
+                };
+
+                if (navigator.credentials) {
+                    if (typeof navigator.credentials.get === 'function') {
+                        var origCredGet = navigator.credentials.get.bind(navigator.credentials);
+                        navigator.credentials.get = function(options) {
+                            var isPasskey = Boolean(options && options.publicKey);
+                            try {
+                                return origCredGet(options).catch(function(err) {
+                                    if (isPasskey) {
+                                        var name = (err && err.name) ? err.name : 'Error';
+                                        var msg = (err && err.message) ? err.message : String(err);
+                                        if (name === 'SecurityError' || name === 'NotSupportedError' || name === 'NotAllowedError' || msg.toLowerCase().indexOf('origin') >= 0 || msg.toLowerCase().indexOf('caller') >= 0) {
+                                            reportWebAuthnIssue(name, msg);
+                                        }
+                                    }
+                                    throw err;
+                                });
+                            } catch (syncErr) {
+                                if (isPasskey) {
+                                    reportWebAuthnIssue(syncErr && syncErr.name, syncErr && syncErr.message);
+                                }
+                                throw syncErr;
+                            }
+                        };
+                    }
+                    if (typeof navigator.credentials.create === 'function') {
+                        var origCredCreate = navigator.credentials.create.bind(navigator.credentials);
+                        navigator.credentials.create = function(options) {
+                            var isPasskey = Boolean(options && options.publicKey);
+                            try {
+                                return origCredCreate(options).catch(function(err) {
+                                    if (isPasskey) {
+                                        var name = (err && err.name) ? err.name : 'Error';
+                                        var msg = (err && err.message) ? err.message : String(err);
+                                        if (name === 'SecurityError' || name === 'NotSupportedError' || name === 'NotAllowedError' || msg.toLowerCase().indexOf('origin') >= 0 || msg.toLowerCase().indexOf('caller') >= 0) {
+                                            reportWebAuthnIssue(name, msg);
+                                        }
+                                    }
+                                    throw err;
+                                });
+                            } catch (syncErr) {
+                                if (isPasskey) {
+                                    reportWebAuthnIssue(syncErr && syncErr.name, syncErr && syncErr.message);
+                                }
+                                throw syncErr;
+                            }
+                        };
+                    }
+                }
             })();
         """.trimIndent()
     }
@@ -1140,9 +1202,28 @@ object WebDownloadHelper {
         context: Context,
         private val userAgentProvider: () -> String?,
         private val pageUrlProvider: () -> String?,
-        private val onStatusMessage: (String) -> Unit
+        private val onStatusMessage: (String) -> Unit,
+        private val onWebAuthnFallback: (pageUrl: String, reason: String) -> Unit = { _, _ -> }
     ) {
         private val appContext = context.applicationContext
+
+        @JavascriptInterface
+        fun onWebAuthnIssue(pageUrl: String?, errorName: String?, errorMessage: String?) {
+            val resolvedUrl = pageUrl?.takeIf { it.isNotBlank() } ?: pageUrlProvider().orEmpty()
+            val reason = when {
+                errorName.equals("SecurityError", true) ->
+                    "Site requires Chrome Passkey verification for this domain."
+                resolvedUrl.startsWith("http://", true) ->
+                    "Passkeys require HTTPS or Chrome Passkey verification."
+                !errorMessage.isNullOrBlank() ->
+                    "Passkey rejected by site; tap Chrome Passkey to continue."
+                else ->
+                    "Use Chrome Passkey to verify your Fingerprint on this site."
+            }
+            if (resolvedUrl.isNotBlank()) {
+                onWebAuthnFallback(resolvedUrl, reason)
+            }
+        }
 
         @JavascriptInterface
         fun saveBase64Download(dataUrl: String?, suggestedFilename: String?, mimeType: String?, sourceUrl: String?) {
